@@ -117,25 +117,25 @@ src/
 
 ---
 
-## 今フォーカスするフェーズ
+## 実装済みフェーズ
 
-**Phase 1（現在）**: CLIコア + Lesson 01〜04
+**全フェーズ完了（2026-03-10）**
 
-優先実装タスク：
-1. Vue 3 + Vite プロジェクトのセットアップ
-2. Pinia でトポロジー状態管理（デバイス・リンク）
-3. `add <type> <name>` / `connect <a> <b>` コマンドでキャンバスにデバイスを追加・接続
-4. `ip addr add <cidr> dev <device>` / `ip route add` コマンド実装
-5. コマンド実行 → SVGキャンバスのリアルタイム更新
-6. コマンド履歴（↑↓キー）・タブ補完
-7. エラー時：赤文字でエラー内容 ＋ 日本語ヒント表示
-8. Vercel へのデプロイ設定
+| フェーズ | 内容 | ステータス |
+|---------|------|----------|
+| Phase 1 | CLIコア + Lesson 01〜04（基本構築・IP設定・ルーティング・NAT） | ✅ 完了 |
+| Phase 2 | VLAN + Lesson 05〜06（セグメント分割・Router-on-a-Stick） | ✅ 完了 |
+| Phase 3 | 障害切り分け・ACL + Lesson 07〜08（デバッグ・iptables） | ✅ 完了 |
+| Phase 4 | 冗長化・HA + Lesson 09〜15（STP/LACP/VRRP/OSPF/BGP/LB） | ✅ 完了 |
+
+本番URL: https://netlab-jade.vercel.app/
+GitHub:  https://github.com/tamaryo0317/netlab
 
 ---
 
 ## 重要な注意事項
 
-- GUIのドラッグ＆ドロップは Phase 2 以降。Phase 1 では実装しない。
-- GUI操作を実装する際は、操作に対応するCLIコマンドをターミナルにエコーバックすること。
-- バックエンドは Phase 1〜3 では不要。将来の Vercel Functions 追加を見据えた設計にする。
+- GUIのドラッグ＆ドロップはキャンバス上のデバイス移動のみ実装済み。CLIコマンドのエコーバックは将来対応。
+- バックエンドは現時点では不要。将来の Vercel Functions 追加（進捗保存・認証・AI ヒント）を見据えた設計を維持する。
 - `src/lessons/` のデータ定義は変更しやすい形にしておく（JSONに移行できる構造）。
+- cisco.ts / windows.ts プラグインは将来フェーズ（Phase 5以降）で追加予定。現在は linux.ts のみ有効。

@@ -78,10 +78,10 @@ interface Device {
   name: string
   x: number           // SVGキャンバス上のX座標
   y: number           // SVGキャンバス上のY座標
-  interfaces: Interface[]
+  interfaces: NetInterface[]
 }
 
-interface Interface {
+interface NetInterface {
   id: string
   name: string        // 'eth0', 'GigabitEthernet0/0' 等
   ip?: string         // CIDR表記 '192.168.1.2/24'
@@ -93,17 +93,68 @@ interface Link {
   id: string
   from: string        // Device.id
   to: string          // Device.id
-  fromPort?: string   // Interface.id
+  fromPort?: string   // NetInterface.id
   toPort?: string
   isTrunk: boolean
   lagGroupId?: string // LACPボンドグループ
 }
 
+interface VlanConfig {
+  id: number
+  name: string
+  color: string       // 背景色（半透明）
+  strokeColor: string // 枠線色
+}
+
+interface RouteEntry {
+  prefix: string      // CIDR or 'default'
+  via: string         // ゲートウェイIP
+  dev?: string        // 出力デバイス名
+}
+
+interface AclRule {
+  chain: 'INPUT' | 'OUTPUT' | 'FORWARD'
+  protocol?: string
+  dstPort?: number
+  srcCidr?: string
+  dstCidr?: string
+  action: 'ACCEPT' | 'DROP'
+}
+
+interface PingEvent {
+  id: string
+  fromDeviceId?: string
+  toDeviceId?: string
+  targetIp: string
+  success: boolean
+}
+
+// Phase 4 冗長化・HA型
+interface StpLink { linkId: string; state: 'forwarding' | 'blocking' }
+interface BondGroup { id: string; deviceName: string; members: string[] }
+interface VrrpGroup {
+  groupId: number; deviceName: string; vip: string
+  priority: number; state: 'MASTER' | 'BACKUP'
+}
+interface OspfConfig { deviceName: string; area: string; networks: string[]; neighbors: string[] }
+interface BgpConfig { deviceName: string; asn: number; neighbors: { ip: string; remoteAs: number; state: string }[] }
+interface LbBackend { name: string; ip: string }
+interface LbConfig { deviceName: string; vip: string; backends: LbBackend[] }
+
 interface TopologyState {
   devices: Device[]
   links: Link[]
   vlans: Record<number, VlanConfig>
-  routingTables: Record<string, RouteEntry[]>  // device.id → routes
+  routingTables: Record<string, RouteEntry[]>  // device.name → routes
+  aclRules: Record<string, AclRule[]>          // device.name → rules
+  lastPingEvent: PingEvent | null
+  // Phase 4
+  stpLinks: StpLink[]
+  bondGroups: BondGroup[]
+  vrrpGroups: VrrpGroup[]
+  ospfConfigs: OspfConfig[]
+  bgpConfigs: BgpConfig[]
+  lbConfigs: LbConfig[]
 }
 ```
 
