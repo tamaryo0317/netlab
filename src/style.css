@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    padding: 0;
+    background: #0f172a;
+    color: #e0e0e0;
+    font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+    overflow: hidden;
+  }
+  #app {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+@layer components {
+  .terminal-text {
+    @apply font-mono text-sm;
+  }
+  .terminal-success {
+    @apply text-green-400;
+  }
+  .terminal-error {
+    @apply text-red-400;
+  }
+  .terminal-info {
+    @apply text-yellow-300;
+  }
+  .terminal-prompt {
+    @apply text-blue-300;
+  }
+}

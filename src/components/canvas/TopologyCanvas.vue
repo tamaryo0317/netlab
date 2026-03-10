@@ -1,0 +1,303 @@
+<script setup lang="ts">
+import { useTopologyStore } from '@/stores/topology'
+import { computed, ref, watch, onUnmounted } from 'vue'
+
+const store = useTopologyStore()
+
+// ── アイコン・カラー定義 ─────────────────────────────────────
+const deviceIcon: Record<string, string> = {
+  router: '🔀',
+  switch: '🔌',
+  pc: '💻',
+  server: '🖥️',
+}
+const deviceColor: Record<string, string> = {
+  router: '#3b82f6',
+  switch: '#8b5cf6',
+  pc: '#10b981',
+  server: '#f59e0b',
+}
+
+// インターネットの固定座標（外部IP ping のアニメーション終点）
+const INTERNET = { x: 820, y: 60 }
+
+// ── リンク描画 ───────────────────────────────────────────────
+const linkPaths = computed(() =>
+  store.links.map(link => {
+    const a = store.devices.find(d => d.id === link.from)
+    const b = store.devices.find(d => d.id === link.to)
+    if (!a || !b) return null
+    return { id: link.id, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+  }).filter(Boolean)
+)
+
+// ── デバイスドラッグ ─────────────────────────────────────────
+const svgEl = ref<SVGSVGElement | null>(null)
+let draggingDeviceId: string | null = null
+let dragOffset = { x: 0, y: 0 }
+
+function svgPoint(clientX: number, clientY: number) {
+  const rect = svgEl.value!.getBoundingClientRect()
+  return { x: clientX - rect.left, y: clientY - rect.top }
+}
+
+function onDevicePointerdown(e: PointerEvent, deviceId: string) {
+  e.stopPropagation()
+  draggingDeviceId = deviceId
+  const device = store.devices.find(d => d.id === deviceId)!
+  const pt = svgPoint(e.clientX, e.clientY)
+  dragOffset = { x: pt.x - device.x, y: pt.y - device.y }
+  ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+}
+
+function onSvgPointermove(e: PointerEvent) {
+  if (!draggingDeviceId) return
+  const pt = svgPoint(e.clientX, e.clientY)
+  store.moveDevice(draggingDeviceId, pt.x - dragOffset.x, pt.y - dragOffset.y)
+}
+
+function onSvgPointerup() {
+  draggingDeviceId = null
+}
+
+// ── ping アニメーション ──────────────────────────────────────
+interface Particle {
+  id: string
+  fromX: number; fromY: number
+  toX:   number; toY:   number
+  progress: number    // 0 → 1（往路 or 復路）
+  phase: 'out' | 'return' | 'done'
+  success: boolean
+}
+
+const particles = ref<Particle[]>([])
+let rafId: number | null = null
+
+function easeInOut(t: number) {
+  return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t
+}
+
+function lerp(a: number, b: number, t: number) {
+  return a + (b - a) * easeInOut(Math.min(1, Math.max(0, t)))
+}
+
+watch(() => store.lastPingEvent, (event) => {
+  if (!event) return
+
+  const fromDev = store.devices.find(d => d.id === event.fromDeviceId)
+  if (!fromDev) return
+
+  const toDev = event.toDeviceId
+    ? store.devices.find(d => d.id === event.toDeviceId)
+    : null
+
+  const toX = toDev ? toDev.x : INTERNET.x
+  const toY = toDev ? toDev.y : INTERNET.y
+
+  const p: Particle = {
+    id: event.id,
+    fromX: fromDev.x, fromY: fromDev.y,
+    toX, toY,
+    progress: 0,
+    phase: 'out',
+    success: event.success,
+  }
+  particles.value.push(p)
+  startRaf()
+}, { deep: true })
+
+const DURATION_SUCCESS = 600  // ms 往路
+const DURATION_RETURN  = 500  // ms 復路
+const DURATION_FAIL    = 400  // ms 失敗時（途中で止まる）
+
+function startRaf() {
+  if (rafId !== null) return
+  let last: number | null = null
+
+  function tick(now: number) {
+    if (last === null) last = now
+    const dt = now - last
+    last = now
+
+    for (const p of particles.value) {
+      if (p.phase === 'done') continue
+
+      if (p.phase === 'out') {
+        const dur = p.success ? DURATION_SUCCESS : DURATION_FAIL
+        p.progress += dt / dur
+        if (p.progress >= 1) {
+          if (p.success) {
+            // 往路完了 → 復路へ
+            p.phase = 'return'
+            p.progress = 0
+          } else {
+            p.phase = 'done'
+          }
+        }
+      } else if (p.phase === 'return') {
+        p.progress += dt / DURATION_RETURN
+        if (p.progress >= 1) p.phase = 'done'
+      }
+    }
+
+    // 完了したパーティクルを遅延削除
+    particles.value = particles.value.filter(p => p.phase !== 'done')
+
+    if (particles.value.length > 0) {
+      rafId = requestAnimationFrame(tick)
+    } else {
+      rafId = null
+    }
+  }
+  rafId = requestAnimationFrame(tick)
+}
+
+function particlePos(p: Particle) {
+  if (p.phase === 'out') {
+    const stopAt = p.success ? 1.0 : 0.4  // 失敗時は途中で止まる
+    const t = p.progress * stopAt
+    return { x: lerp(p.fromX, p.toX, t), y: lerp(p.fromY, p.toY, t) }
+  } else {
+    return { x: lerp(p.toX, p.fromX, p.progress), y: lerp(p.toY, p.fromY, p.progress) }
+  }
+}
+
+function particleOpacity(p: Particle) {
+  if (!p.success && p.phase === 'out') {
+    // 失敗: 後半でフェードアウト
+    return p.progress < 0.5 ? 1 : 1 - (p.progress - 0.5) * 2
+  }
+  if (p.phase === 'return' && p.progress > 0.7) {
+    // 復路の後半でフェードアウト
+    return 1 - (p.progress - 0.7) / 0.3
+  }
+  return 1
+}
+
+onUnmounted(() => {
+  if (rafId !== null) cancelAnimationFrame(rafId)
+})
+</script>
+
+<template>
+  <main class="flex-1 relative overflow-hidden bg-canvas-bg">
+    <svg
+      ref="svgEl"
+      class="w-full h-full"
+      xmlns="http://www.w3.org/2000/svg"
+      style="touch-action: none"
+      @pointermove="onSvgPointermove"
+      @pointerup="onSvgPointerup"
+    >
+      <!-- グリッド背景 -->
+      <defs>
+        <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+        </pattern>
+        <!-- パーティクルのグロー -->
+        <filter id="glow">
+          <feGaussianBlur stdDeviation="3" result="blur"/>
+          <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#grid)" />
+
+      <!-- インターネットノード（常設） -->
+      <g :transform="`translate(${INTERNET.x}, ${INTERNET.y})`">
+        <circle r="28" fill="#0f172a" stroke="#334155" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <text text-anchor="middle" dominant-baseline="central" font-size="20" y="-2">🌐</text>
+        <text text-anchor="middle" y="42" font-size="10" fill="#475569" font-family="monospace">Internet</text>
+      </g>
+
+      <!-- リンク -->
+      <g>
+        <line
+          v-for="link in linkPaths"
+          :key="link!.id"
+          :x1="link!.x1" :y1="link!.y1"
+          :x2="link!.x2" :y2="link!.y2"
+          stroke="#334155"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+      </g>
+
+      <!-- デバイス -->
+      <g
+        v-for="device in store.devices"
+        :key="device.id"
+        :transform="`translate(${device.x}, ${device.y})`"
+        style="cursor: grab"
+        @pointerdown="onDevicePointerdown($event, device.id)"
+      >
+        <!-- 外側グロー（ホバー用） -->
+        <circle r="36" fill="transparent" stroke="transparent" class="device-hover-ring"/>
+        <!-- デバイス本体 -->
+        <circle
+          r="32"
+          :fill="deviceColor[device.type] + '22'"
+          :stroke="deviceColor[device.type]"
+          stroke-width="2"
+        />
+        <!-- アイコン -->
+        <text text-anchor="middle" dominant-baseline="central" font-size="22" y="-2">
+          {{ deviceIcon[device.type] }}
+        </text>
+        <!-- IP表示 -->
+        <text
+          v-if="device.interfaces[0]?.ip"
+          text-anchor="middle"
+          y="18"
+          font-size="9"
+          fill="#94a3b8"
+          font-family="monospace"
+        >{{ device.interfaces[0].ip }}</text>
+        <!-- デバイス名 -->
+        <text
+          text-anchor="middle"
+          y="50"
+          font-size="12"
+          font-weight="600"
+          :fill="deviceColor[device.type]"
+          font-family="monospace"
+        >{{ device.name }}</text>
+      </g>
+
+      <!-- ping パーティクル -->
+      <g>
+        <circle
+          v-for="p in particles"
+          :key="p.id"
+          :cx="particlePos(p).x"
+          :cy="particlePos(p).y"
+          r="6"
+          :fill="p.success ? '#22c55e' : '#ef4444'"
+          :opacity="particleOpacity(p)"
+          filter="url(#glow)"
+        />
+      </g>
+    </svg>
+
+    <!-- 空状態 -->
+    <div
+      v-if="store.devices.length === 0"
+      class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none"
+    >
+      <p class="text-slate-600 text-sm">デバイスがまだありません</p>
+      <p class="text-slate-700 text-xs mt-1">
+        ターミナルで <span class="font-mono text-slate-500">add router R1</span> を試してみましょう
+      </p>
+    </div>
+  </main>
+</template>
+
+<style scoped>
+.device-hover-ring {
+  transition: stroke 0.15s, fill 0.15s;
+}
+g:has(.device-hover-ring):hover .device-hover-ring {
+  stroke: #475569;
+  stroke-width: 1;
+  fill: #ffffff08;
+}
+</style>

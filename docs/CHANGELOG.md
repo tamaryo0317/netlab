@@ -1,0 +1,137 @@
+# CHANGELOG — NetLab
+
+変更は新しいものが上に来るよう記述する。
+
+---
+
+## [0.3.0] — 2026-03-10
+
+### 追加: キャンバスでデバイスをドラッグして移動できる
+
+**変更ファイル**: `src/components/canvas/TopologyCanvas.vue`, `src/stores/topology.ts`
+
+- デバイスノードを掴んでドラッグすると自由に配置を変更できる
+- Pointer Events API（`setPointerCapture`）を使用しており、SVG外にカーソルが出てもドラッグが継続する
+- リンク線はデバイス位置の computed に依存しているため、移動と同時に自動追従する
+- `topology.ts` に `moveDevice(id, x, y)` アクションを追加
+
+### 追加: ping コマンド実行時にSVGキャンバス上でパケットアニメーション
+
+**変更ファイル**: `src/stores/topology.ts`, `src/cli/types.ts`, `src/cli/plugins/linux.ts`, `src/components/terminal/Terminal.vue`, `src/components/canvas/TopologyCanvas.vue`
+
+**アーキテクチャ**:
+1. `linux.ts` の ping コマンドが `CommandResult.animation` フィールドに送信元/宛先デバイスID・成功/失敗情報を格納
+2. `Terminal.vue` が `result.animation` を受け取り `topologyStore.triggerPing()` を呼び出す
+3. `TopologyCanvas.vue` が `store.lastPingEvent` を watch してアニメーションを再生
+
+**アニメーション仕様**:
+- 成功時（緑の光点）: 往路 600ms → 折り返して復路 500ms → フェードアウト
+- 失敗時（赤の光点）: 途中（40%地点）まで進み 400ms でフェードアウト
+- `requestAnimationFrame` + イーズイン/アウト補間で 60fps を維持
+- 複数 ping の並行アニメーションに対応（`particles` 配列で管理）
+- `onUnmounted` で RAF をキャンセル（メモリリークなし）
+
+**外部IP（8.8.8.8等）への ping**:
+- キャンバス右上に常設の「🌐 Internet」ノードを配置
+- 宛先がキャンバス上にないIPへの ping はこのノードを終点としてアニメーション
+
+**topology.ts の追加**:
+- `PingEvent` 型（`id`, `fromDeviceId`, `toDeviceId?`, `targetIp`, `success`）
+- `lastPingEvent` リアクティブ状態
+- `triggerPing(event)` アクション
+
+**types.ts の追加**:
+- `PingAnimationEvent` 型
+- `CommandResult.animation?: PingAnimationEvent` フィールド
+
+### 改善: タブ補完がデバイス名を動的に候補として提示
+
+**変更ファイル**: `src/cli/engine.ts`
+
+- `connect R1 <Tab>` → 登録済みデバイス名（SW1, PC1 など）を候補表示
+- `ip addr add 192.168.1.1/24 dev <Tab>` → デバイス名を補完
+- `ip link set <Tab>` / `ip link show <Tab>` / `ip addr show <Tab>` / `ip route show <Tab>` も対応
+- デバイス名補完が不要なコンテキストでは従来通りコマンドhintの前方一致
+- デバイス名コンテキスト判定は `DEVICE_ARG_PATTERNS` 配列で定義（正規表現ベース）
+
+## [0.2.1] — 2026-03-10
+
+### 追加: ターミナルパネルの高さをドラッグでリサイズ可能に
+
+**変更ファイル**: `src/components/terminal/Terminal.vue`
+
+- ターミナル上部にリサイズハンドル（グレーのバー）を追加
+- ハンドルを上下にドラッグすることでターミナルの高さをリアルタイムに変更できる
+- 初期高さ: 208px（変更前と同じ h-52 相当）
+- 最小高さ: 80px（入力バーだけ残る）
+- 最大高さ: 700px
+- ドラッグ中は `window` に `mousemove` / `mouseup` をアタッチし、パネル外でマウスを離しても正しく動作する
+- `onUnmounted` でイベントリスナーをクリーンアップ
+
+---
+
+## [0.2.0] — 2026-03-10
+
+### 変更: ナビゲーション構造の刷新
+
+**変更前**
+- `/` ホーム画面にレッスン一覧を表示し、クリックで `/lesson/:id` へ遷移
+
+**変更後**
+- `/` ホーム画面は「フリーモード」「レッスンモード」の2択のみ
+- `/free` フリーモード（`WorkbenchView.vue`）: 制約なしで自由に操作できるキャンバス
+- `/lesson` レッスンモード（`LessonView.vue`）: 左パネル内でレッスンを選択・進行
+
+**追加ファイル**
+- `src/views/WorkbenchView.vue` — フリーモード専用ビュー（左パネルなし）
+
+**変更ファイル**
+- `src/router/index.ts` — ルート定義を `/`, `/free`, `/lesson` の3本に変更
+- `src/views/HomeView.vue` — 2択カードUIに全面刷新
+- `src/views/LessonView.vue` — URLパラメータ廃止、左パネルでレッスン選択
+- `src/components/ui/AppHeader.vue` — `mode: 'free' | 'lesson'` プロップを追加
+- `src/components/panels/RightPanel.vue` — `mode` プロップ追加。フリーモード時はクイックコマンド表示、レッスン時はゴール表示
+
+### 変更: 左パネルの動的レッスン選択UI
+
+**変更ファイル**: `src/components/panels/LeftPanel.vue`
+
+- **一覧モード**: Chapter別にレッスンをリスト表示。完了済みは緑チェック、選択中は青ハイライト
+- **ステップモード**: レッスン選択後にスライドアニメーション（`<Transition>`）でステップ画面へ切り替わり
+- プログレスバーで進捗（完了ステップ数/全ステップ数）を表示
+- 全ステップ完了時に完了メッセージ＋次レッスンへのリンクを表示
+- 「← レッスン一覧に戻る」ボタンでいつでも別レッスンに切り替え可能（トポロジーはリセット）
+
+### 修正: `ping 8.8.8.8` がエラーになるバグ
+
+**バグの原因**
+`ping` コマンドが「最初にIPアドレスを持つデバイス」をsourceに選んでいた。
+Lesson 4 でGWを先に追加してIPを設定すると、GWがsourceに選ばれるが、GWにはデフォルトルートがないため外部IPへのpingが常に失敗していた。
+
+**修正内容** (`src/cli/plugins/linux.ts`)
+- `canPing(from, to, store)` 関数を廃止
+- `findSource(to, store)` 関数を新設。以下の優先順位でsourceデバイスを決定:
+  1. 外部IP（非プライベートIP）の場合 → **デフォルトルートを持つ**デバイスを優先選択
+  2. プライベートIPの場合 → 同一サブネットのインターフェースを持つデバイスを選択
+  3. いずれも見つからない場合 → IPを持つ最初のデバイスをfallbackとして使用（unreachable扱い）
+- 失敗時に外部IP専用のヒントメッセージ（デフォルトルート設定を促す）を表示
+
+---
+
+## [0.1.0] — 2026-03-10
+
+### 追加: Phase 1 初期セットアップ
+
+Vue 3 + Vite + TypeScript + Pinia + Vue Router + Tailwind CSS によるプロジェクト初期構築。
+
+**実装内容**
+- CLIエンジン (`src/cli/engine.ts`) とLinuxプラグイン (`src/cli/plugins/linux.ts`) の分離設計
+- Pinia ストア: `topology.ts` / `terminal.ts` / `lesson.ts`
+- レッスン定義データ (`src/lessons/index.ts`): Lesson 01〜04
+- SVGトポロジーキャンバス (`TopologyCanvas.vue`)
+- CLIターミナル (`Terminal.vue`): コマンド履歴（↑↓）、タブ補完、エラーヒント
+- `vercel.json` デプロイ設定
+
+**実装済みコマンド (Linux/iproute2)**
+- `add router/switch/pc/server <name>` / `connect <A> <B>` / `show topology`
+- `ip addr add/show` / `ip link set/show` / `ip route add/show` / `ping` / `clear` / `reset` / `help`
