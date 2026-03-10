@@ -21,6 +21,25 @@ const deviceColor: Record<string, string> = {
 // インターネットの固定座標（外部IP ping のアニメーション終点）
 const INTERNET = { x: 820, y: 60 }
 
+// ── VLANゾーン計算 ───────────────────────────────────────────
+const vlanZones = computed(() => {
+  return Object.values(store.vlans).map(vlan => {
+    const members = store.getVlanMembers(vlan.id)
+    if (members.length === 0) return null
+
+    // メンバーデバイスのバウンディングボックスを計算（余白80px）
+    const padding = 80
+    const xs = members.map(d => d.x)
+    const ys = members.map(d => d.y)
+    const x = Math.min(...xs) - padding
+    const y = Math.min(...ys) - padding
+    const width = Math.max(...xs) - Math.min(...xs) + padding * 2
+    const height = Math.max(...ys) - Math.min(...ys) + padding * 2
+
+    return { vlan, x, y, width: Math.max(width, 160), height: Math.max(height, 160) }
+  }).filter((z): z is NonNullable<typeof z> => z !== null)
+})
+
 // ── リンク描画 ───────────────────────────────────────────────
 const linkPaths = computed(() =>
   store.links.map(link => {
@@ -201,6 +220,27 @@ onUnmounted(() => {
         </filter>
       </defs>
       <rect width="100%" height="100%" fill="url(#grid)" />
+
+      <!-- VLANゾーン（リンクより後ろ、背景として描画） -->
+      <g class="vlan-zones">
+        <g v-for="zone in vlanZones" :key="zone.vlan.id">
+          <rect
+            :x="zone.x" :y="zone.y"
+            :width="zone.width" :height="zone.height"
+            rx="16"
+            :fill="zone.vlan.color"
+            :stroke="zone.vlan.strokeColor"
+            stroke-width="1.5"
+            stroke-dasharray="6 4"
+          />
+          <text
+            :x="zone.x + 12" :y="zone.y + 20"
+            font-size="11" font-weight="600"
+            :fill="zone.vlan.strokeColor"
+            font-family="monospace"
+          >VLAN {{ zone.vlan.id }} — {{ zone.vlan.name }}</text>
+        </g>
+      </g>
 
       <!-- インターネットノード（常設） -->
       <g :transform="`translate(${INTERNET.x}, ${INTERNET.y})`">

@@ -85,6 +85,11 @@ export const linuxPlugin: CommandPlugin = {
   ip route show                     ルーティングテーブルを表示
   ping <ip>                         疎通確認
 
+【VLANコマンド】
+  vlan add <id> dev <switch>              VLANを作成
+  bridge vlan add dev <port> vid <id>    ポートをVLANに割り当て
+  show vlan                              VLAN一覧を表示
+
 【その他】
   clear     ターミナルをクリア
   reset     全設定をリセット
@@ -411,6 +416,129 @@ export const linuxPlugin: CommandPlugin = {
         return {
           success: true,
           output: lines.length ? lines.join('\n') : 'ルーティングテーブルは空です。',
+          type: 'info',
+        }
+      },
+    },
+
+    // vlan add <id> dev <switch>
+    {
+      pattern: /^vlan\s+add\s+(\d+)\s+dev\s+(\S+)$/i,
+      hint: 'vlan add <id> dev <switch>',
+      description: 'VLANを作成してスイッチに割り当て',
+      execute: (match, store): CommandResult => {
+        const vlanId = parseInt(match[1])
+        const switchName = match[2]
+        if (!store.deviceByName(switchName)) {
+          return {
+            success: false,
+            output: `エラー: デバイス "${switchName}" が存在しません。\n💡 "add switch <名前>" でスイッチを追加してください。`,
+            type: 'error',
+          }
+        }
+        const vlanName = `VLAN${vlanId}`
+        const created = store.addVlan(vlanId, vlanName)
+        if (!created) {
+          return {
+            success: false,
+            output: `エラー: VLAN ${vlanId} はすでに存在します。\n💡 "show vlan" で現在のVLAN一覧を確認してください。`,
+            type: 'error',
+          }
+        }
+        store.setPortVlan(switchName, 'vlan', vlanId)
+        return {
+          success: true,
+          output: `✅ VLAN ${vlanId} (${vlanName}) を作成し ${switchName} に割り当てました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // bridge vlan add dev <port> vid <id>
+    {
+      pattern: /^bridge\s+vlan\s+add\s+dev\s+(\S+)\s+vid\s+(\d+)$/i,
+      hint: 'bridge vlan add dev <port> vid <id>',
+      description: 'ポートをVLANに割り当て',
+      execute: (match, store): CommandResult => {
+        const portName = match[1]
+        const vlanId = parseInt(match[2])
+        if (!store.deviceByName(portName)) {
+          return {
+            success: false,
+            output: `エラー: デバイス "${portName}" が存在しません。\n💡 "add" コマンドでデバイスを追加してください。`,
+            type: 'error',
+          }
+        }
+        if (!store.vlans[vlanId]) {
+          return {
+            success: false,
+            output: `エラー: VLAN ${vlanId} が存在しません。\n💡 先に "vlan add ${vlanId} dev <スイッチ名>" でVLANを作成してください。`,
+            type: 'error',
+          }
+        }
+        store.setPortVlan(portName, 'eth0', vlanId)
+        return {
+          success: true,
+          output: `✅ ${portName}/eth0 を VLAN ${vlanId} に割り当てました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // ip link set <device> type vlan id <id>  (サブインターフェース設定)
+    {
+      pattern: /^ip\s+link\s+set\s+(\S+)\s+type\s+vlan\s+id\s+(\d+)$/i,
+      hint: 'ip link set <device> type vlan id <id>',
+      description: 'サブインターフェースにVLAN IDを設定',
+      execute: (match, store): CommandResult => {
+        const deviceName = match[1]
+        const vlanId = parseInt(match[2])
+        if (!store.deviceByName(deviceName)) {
+          return {
+            success: false,
+            output: `エラー: デバイス "${deviceName}" が存在しません。`,
+            type: 'error',
+          }
+        }
+        if (!store.vlans[vlanId]) {
+          return {
+            success: false,
+            output: `エラー: VLAN ${vlanId} が存在しません。\n💡 先に "vlan add ${vlanId} dev <スイッチ名>" でVLANを作成してください。`,
+            type: 'error',
+          }
+        }
+        store.setPortVlan(deviceName, 'eth0', vlanId)
+        return {
+          success: true,
+          output: `✅ ${deviceName}/eth0 に VLAN ID ${vlanId} を設定しました（Router-on-a-Stick用サブインターフェース）。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show vlan
+    {
+      pattern: /^show\s+vlan$/i,
+      hint: 'show vlan',
+      description: 'VLAN一覧を表示',
+      execute: (_match, store): CommandResult => {
+        const vlanEntries = Object.values(store.vlans)
+        if (vlanEntries.length === 0) {
+          return {
+            success: true,
+            output: 'VLANが存在しません。\n💡 "vlan add <id> dev <スイッチ名>" でVLANを作成してください。',
+            type: 'info',
+          }
+        }
+        const lines: string[] = ['【VLAN一覧】']
+        for (const vlan of vlanEntries) {
+          const members = store.getVlanMembers(vlan.id)
+          const memberNames = members.map(d => d.name).join(', ') || '(なし)'
+          lines.push(`  VLAN ${String(vlan.id).padEnd(4)} ${vlan.name.padEnd(10)} メンバー: ${memberNames}`)
+        }
+        return {
+          success: true,
+          output: lines.join('\n'),
           type: 'info',
         }
       },

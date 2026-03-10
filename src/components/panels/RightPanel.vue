@@ -11,6 +11,7 @@ const lesson = computed(() => lessonStore.currentLesson)
 
 const deviceCount = computed(() => topologyStore.devices.length)
 const linkCount = computed(() => topologyStore.links.length)
+const vlanList = computed(() => Object.values(topologyStore.vlans))
 </script>
 
 <template>
@@ -34,6 +35,16 @@ const linkCount = computed(() => topologyStore.links.length)
             <p class="text-xl font-bold text-purple-400">{{ linkCount }}</p>
             <p class="text-xs text-slate-500 mt-0.5">接続</p>
           </div>
+        </div>
+      </div>
+
+      <!-- VLAN情報 -->
+      <div v-if="vlanList.length > 0" class="mt-4">
+        <h4 class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">VLAN</h4>
+        <div v-for="vlan in vlanList" :key="vlan.id" class="flex items-center gap-2 mb-1">
+          <span class="w-2 h-2 rounded-full shrink-0" :style="{ background: vlan.strokeColor }"/>
+          <span class="text-xs text-slate-300 font-mono">VLAN {{ vlan.id }}</span>
+          <span class="text-xs text-slate-500">{{ vlan.name }}</span>
         </div>
       </div>
 

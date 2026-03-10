@@ -30,6 +30,13 @@ export interface Link {
   lagGroupId?: string
 }
 
+export interface VlanConfig {
+  id: number
+  name: string
+  color: string       // SVGゾーン描画用カラー（例: '#3b82f620'）
+  strokeColor: string // ゾーン枠線色（例: '#3b82f6'）
+}
+
 export interface RouteEntry {
   prefix: string
   via?: string
@@ -48,7 +55,7 @@ export interface PingEvent {
 export const useTopologyStore = defineStore('topology', () => {
   const devices = ref<Device[]>([])
   const links = ref<Link[]>([])
-  const vlans = ref<Record<number, { id: number; name: string; color: string }>>({})
+  const vlans = ref<Record<number, VlanConfig>>({})
   const routingTables = ref<Record<string, RouteEntry[]>>({})
   const lastPingEvent = ref<PingEvent | null>(null)
 
@@ -171,6 +178,59 @@ export const useTopologyStore = defineStore('topology', () => {
     }
   }
 
+  const VLAN_COLORS = [
+    { fill: '#3b82f620', stroke: '#3b82f6' }, // blue
+    { fill: '#10b98120', stroke: '#10b981' }, // green
+    { fill: '#f59e0b20', stroke: '#f59e0b' }, // amber
+    { fill: '#ef444420', stroke: '#ef4444' }, // red
+    { fill: '#8b5cf620', stroke: '#8b5cf6' }, // violet
+    { fill: '#06b6d420', stroke: '#06b6d4' }, // cyan
+    { fill: '#f9731620', stroke: '#f97316' }, // orange
+    { fill: '#ec489920', stroke: '#ec4899' }, // pink
+  ]
+
+  function addVlan(id: number, name: string): boolean {
+    if (vlans.value[id]) return false
+    const palette = VLAN_COLORS[id % 8]
+    vlans.value[id] = {
+      id,
+      name,
+      color: palette.fill,
+      strokeColor: palette.stroke,
+    }
+    return true
+  }
+
+  function setPortVlan(deviceName: string, ifName: string, vlanId: number): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    let iface = device.interfaces.find(i => i.name === ifName)
+    if (!iface) {
+      iface = { id: `if-${device.interfaces.length}`, name: ifName, up: true }
+      device.interfaces.push(iface)
+    }
+    iface.vlanId = vlanId
+    return true
+  }
+
+  function setTrunk(deviceNameA: string, deviceNameB: string): boolean {
+    const a = devices.value.find(d => d.name === deviceNameA)
+    const b = devices.value.find(d => d.name === deviceNameB)
+    if (!a || !b) return false
+    const link = links.value.find(
+      l => (l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id)
+    )
+    if (!link) return false
+    link.isTrunk = true
+    return true
+  }
+
+  function getVlanMembers(vlanId: number): Device[] {
+    return devices.value.filter(d =>
+      d.interfaces.some(i => i.vlanId === vlanId)
+    )
+  }
+
   function triggerPing(event: Omit<PingEvent, 'id'>) {
     lastPingEvent.value = {
       ...event,
@@ -203,6 +263,10 @@ export const useTopologyStore = defineStore('topology', () => {
     getRoutingTable,
     removeDevice,
     moveDevice,
+    addVlan,
+    setPortVlan,
+    setTrunk,
+    getVlanMembers,
     triggerPing,
     reset,
   }

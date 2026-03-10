@@ -2,6 +2,54 @@
 
 変更は新しいものが上に来るよう記述する。
 
+本番URL: https://netlab-jade.vercel.app/
+GitHub:  https://github.com/tamaryo0317/netlab
+
+---
+
+## [0.4.0] — 2026-03-10
+
+### 追加: Phase 2 VLAN機能
+
+**変更ファイル**: `src/stores/topology.ts`, `src/cli/plugins/linux.ts`, `src/components/canvas/TopologyCanvas.vue`, `src/lessons/index.ts`, `src/components/panels/RightPanel.vue`
+
+#### topology.ts
+- `VlanConfig` 型を追加（`id`, `name`, `color`, `strokeColor`）
+- `vlans` の型を `Record<number, VlanConfig>` に更新
+- `addVlan(id, name)` アクション追加: VLAN IDに応じてカラーパレットから自動割り当て（8色ローテーション）
+- `setPortVlan(deviceName, ifName, vlanId)` アクション追加: インターフェースにVLAN IDを設定
+- `setTrunk(deviceNameA, deviceNameB)` アクション追加: 2デバイス間リンクを trunk に設定
+- `getVlanMembers(vlanId)` アクション追加: 指定VLANのメンバーデバイス一覧を返す
+
+#### linux.ts（CLIプラグイン）
+- `vlan add <id> dev <switch>` コマンド追加: VLAN作成とスイッチへの割り当て
+- `bridge vlan add dev <port> vid <id>` コマンド追加: ポートをVLANに割り当て
+- `ip link set <device> type vlan id <id>` コマンド追加: サブインターフェース設定（Router-on-a-Stick用）
+- `show vlan` コマンド追加: VLAN一覧とメンバーデバイスをテキスト表示
+- `help` テキストにVLANコマンドセクションを追記
+
+#### TopologyCanvas.vue
+- `vlanZones` computed を追加: VLANメンバーデバイスのバウンディングボックスを計算（padding 80px）
+- SVGにVLANゾーンを背景として描画（破線枠 + 半透明塗りつぶし + VLANラベル）
+
+#### lessons/index.ts
+- Lesson 05「VLAN設計とセグメント分割」（7ステップ, phase 2）を追加
+- Lesson 06「VLAN間ルーティング（Router-on-a-Stick）」（7ステップ, phase 2）を追加
+
+#### RightPanel.vue
+- `vlanList` computed を追加
+- VLAN一覧をカラードットと共にサイドパネルに表示（VLANが存在する場合のみ）
+
+---
+
+## [0.3.1] — 2026-03-10
+
+### インフラ: GitHub + Vercel デプロイ完了
+
+- GitHub リポジトリ作成: https://github.com/tamaryo0317/netlab
+- Vercel 本番デプロイ: https://netlab-jade.vercel.app/
+- main ブランチへの push で自動デプロイが走る設定
+
 ---
 
 ## [0.3.0] — 2026-03-10
