@@ -7,6 +7,47 @@ GitHub:  https://github.com/tamaryo0317/netlab
 
 ---
 
+## [0.6.0] — 2026-03-10
+
+### 追加: Phase 4 — 冗長化・HA（Lesson 09〜15）
+
+**変更ファイル**: `src/stores/topology.ts`, `src/cli/plugins/linux.ts`, `src/components/canvas/TopologyCanvas.vue`, `src/lessons/index.ts`
+
+#### 新規型定義（topology.ts）
+StpLink / BondGroup / VrrpGroup / OspfConfig / BgpConfig / LbBackend / LbConfig
+
+#### 新規アクション（topology.ts）
+- STP: `enableStp`, `getStpState`（リング検出・blocking割り当て）
+- LACP: `createBond`, `addBondMember`
+- VRRP: `addVrrpMember`（最高優先度を自動MASTER選出）
+- OSPF: `enableOspf`（同エリアルーターを自動ネイバー）, `addOspfNetwork`
+- BGP: `setBgpAs`, `addBgpNeighbor`（両側設定でEstablished）
+- LB: `createLb`, `addLbBackend`
+
+#### 新規CLIコマンド（linux.ts）
+- `spanning-tree enable dev <sw>` / `show spanning-tree`
+- `ip link add <bond> type bond mode 802.3ad dev <device>` / `ip link set <peer> master <bond> dev <device>` / `show bonding`
+- `ip vrrp <id> ip <vip> dev <device>` / `ip vrrp <id> priority <prio> dev <device>` / `show vrrp`
+- `ip ospf enable [area <area>] dev <device>` / `ip ospf network <cidr> area <area> dev <device>` / `show ip ospf neighbor` / `show ip ospf route`
+- `ip bgp as <asn> dev <device>` / `ip bgp neighbor <ip> remote-as <asn> dev <device>` / `show ip bgp summary` / `show ip bgp`
+- `lb create <device> [vip <ip>]` / `lb vip <ip> dev <device>` / `lb backend add <name> <ip> dev <device>` / `show lb`
+
+#### キャンバス可視化（TopologyCanvas.vue）
+- STP blocking リンク: オレンジ破線＋BLOCKINGラベル
+- VRRP VIP: マスターデバイス上に👑VIPラベル
+- LB ファンアウト: LBデバイスからバックエンドへシアン破線
+
+#### レッスン追加（lessons/index.ts）
+- Lesson 09: スイッチ冗長化（STP/RSTP）- リング3スイッチシナリオ
+- Lesson 10: リンクアグリゲーション（LAG/LACP）- 2リンクボンディングシナリオ
+- Lesson 11: ゲートウェイ冗長化（VRRP）- R1/R2デュアルルーターシナリオ
+- Lesson 12: 動的ルーティング（OSPF）- 三角ルーター + サーバーシナリオ
+- Lesson 13: BGPとAS間ルーティング - eBGPデュアルASシナリオ
+- Lesson 14: ロードバランサー（L4/L7）- VIP + 2バックエンドシナリオ
+- Lesson 15: HA構成の総合演習 - VRRP + OSPF + LBの多層冗長構成
+
+---
+
 ## [0.5.0] — 2026-03-10
 
 ### 追加: Phase 3 — 障害切り分け・ACL/ファイアウォール

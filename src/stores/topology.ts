@@ -62,6 +62,55 @@ export interface PingEvent {
   success: boolean
 }
 
+export type StpState = 'forwarding' | 'blocking' | 'listening' | 'learning' | 'disabled'
+
+export interface StpLink {
+  linkId: string
+  state: StpState
+}
+
+export interface BondGroup {
+  id: string
+  name: string
+  mode: '802.3ad' | 'active-backup'
+  deviceName: string
+  memberLinkIds: string[]
+}
+
+export interface VrrpGroup {
+  id: number
+  vip: string
+  members: { deviceName: string; priority: number; isMaster: boolean }[]
+}
+
+export interface OspfConfig {
+  deviceName: string
+  area: string
+  networks: string[]
+  neighborDeviceNames: string[]
+}
+
+export interface BgpConfig {
+  deviceName: string
+  asn: number
+  neighbors: { ip: string; remoteAsn: number; deviceName?: string; state: 'established' | 'idle' | 'active' }[]
+  networks: string[]
+}
+
+export interface LbBackend {
+  name: string
+  ip: string
+  healthy: boolean
+}
+
+export interface LbConfig {
+  id: string
+  deviceName: string
+  vip: string
+  algorithm: 'round-robin'
+  backends: LbBackend[]
+}
+
 export const useTopologyStore = defineStore('topology', () => {
   const devices = ref<Device[]>([])
   const links = ref<Link[]>([])
@@ -69,6 +118,12 @@ export const useTopologyStore = defineStore('topology', () => {
   const routingTables = ref<Record<string, RouteEntry[]>>({})
   const lastPingEvent = ref<PingEvent | null>(null)
   const aclRules = ref<Record<string, AclRule[]>>({})  // device.name → rules
+  const stpLinks   = ref<Record<string, StpState>>({})   // link.id → state
+  const bondGroups = ref<BondGroup[]>([])
+  const vrrpGroups = ref<VrrpGroup[]>([])
+  const ospfConfigs = ref<OspfConfig[]>([])
+  const bgpConfigs  = ref<BgpConfig[]>([])
+  const lbConfigs   = ref<LbConfig[]>([])
 
   const deviceByName = computed(() => {
     return (name: string) => devices.value.find(d => d.name === name)
@@ -264,6 +319,182 @@ export const useTopologyStore = defineStore('topology', () => {
     )
   }
 
+  // ── STP ────────────────────────────────────────────────────
+  function enableStp(switchName: string): boolean {
+    const sw = devices.value.find(d => d.name === switchName)
+    if (!sw) return false
+    // このスイッチが関わるリンクを検索し、ループがあれば1本をblockingに
+    const myLinks = links.value.filter(l => l.from === sw.id || l.to === sw.id)
+    // 相手先デバイスごとにリンク数を数える
+    const peerCount: Record<string, string[]> = {}
+    for (const l of myLinks) {
+      const peerId = l.from === sw.id ? l.to : l.from
+      if (!peerCount[peerId]) peerCount[peerId] = []
+      peerCount[peerId].push(l.id)
+    }
+    // 別のスイッチとの間に複数リンクがある場合は最後のリンクをblocking
+    let blocked = false
+    for (const [peerId, linkIds] of Object.entries(peerCount)) {
+      const peer = devices.value.find(d => d.id === peerId)
+      if (peer?.type === 'switch' && linkIds.length >= 2) {
+        stpLinks.value[linkIds[linkIds.length - 1]] = 'blocking'
+        blocked = true
+      }
+    }
+    // リング構成（スイッチが3台以上でループ）の検出
+    // 全スイッチのリンクを見て、単純に最後のリンクをblockingにする簡易実装
+    if (!blocked) {
+      const switchIds = devices.value.filter(d => d.type === 'switch').map(d => d.id)
+      const switchLinks = links.value.filter(l => switchIds.includes(l.from) && switchIds.includes(l.to))
+      if (switchLinks.length >= switchIds.length && switchIds.length >= 2) {
+        const lastLink = switchLinks[switchLinks.length - 1]
+        stpLinks.value[lastLink.id] = 'blocking'
+      }
+    }
+    // その他のリンクはforwarding
+    for (const l of myLinks) {
+      if (!stpLinks.value[l.id]) stpLinks.value[l.id] = 'forwarding'
+    }
+    return true
+  }
+
+  function getStpState(linkId: string): StpState {
+    return stpLinks.value[linkId] ?? 'forwarding'
+  }
+
+  // ── LACP/Bond ───────────────────────────────────────────────
+  function createBond(deviceName: string, bondName: string, mode: '802.3ad' | 'active-backup'): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    if (bondGroups.value.find(b => b.name === bondName && b.deviceName === deviceName)) return false
+    bondGroups.value.push({
+      id: `bond-${Date.now()}`,
+      name: bondName,
+      mode,
+      deviceName,
+      memberLinkIds: [],
+    })
+    return true
+  }
+
+  function addBondMember(deviceName: string, bondName: string, peerDeviceName: string): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    const peer   = devices.value.find(d => d.name === peerDeviceName)
+    if (!device || !peer) return false
+    const bond = bondGroups.value.find(b => b.name === bondName && b.deviceName === deviceName)
+    if (!bond) return false
+    const link = links.value.find(
+      l => (l.from === device.id && l.to === peer.id) || (l.from === peer.id && l.to === device.id)
+    )
+    if (!link || bond.memberLinkIds.includes(link.id)) return false
+    bond.memberLinkIds.push(link.id)
+    link.lagGroupId = bond.id
+    return true
+  }
+
+  // ── VRRP ────────────────────────────────────────────────────
+  function addVrrpMember(groupId: number, vip: string, deviceName: string, priority: number): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    let group = vrrpGroups.value.find(g => g.id === groupId)
+    if (!group) {
+      group = { id: groupId, vip, members: [] }
+      vrrpGroups.value.push(group)
+    }
+    group.vip = vip
+    const existing = group.members.find(m => m.deviceName === deviceName)
+    if (existing) { existing.priority = priority }
+    else { group.members.push({ deviceName, priority, isMaster: false }) }
+    // 最高優先度をmaster に
+    const maxPrio = Math.max(...group.members.map(m => m.priority))
+    for (const m of group.members) m.isMaster = m.priority === maxPrio
+    return true
+  }
+
+  // ── OSPF ────────────────────────────────────────────────────
+  function enableOspf(deviceName: string, area: string): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    if (!ospfConfigs.value.find(o => o.deviceName === deviceName)) {
+      ospfConfigs.value.push({ deviceName, area, networks: [], neighborDeviceNames: [] })
+    }
+    // 接続されている同じエリアのOSPFルーターを自動ネイバー
+    const myConfig = ospfConfigs.value.find(o => o.deviceName === deviceName)!
+    for (const cfg of ospfConfigs.value) {
+      if (cfg.deviceName === deviceName) continue
+      if (cfg.area !== area) continue
+      if (!myConfig.neighborDeviceNames.includes(cfg.deviceName)) {
+        myConfig.neighborDeviceNames.push(cfg.deviceName)
+      }
+      if (!cfg.neighborDeviceNames.includes(deviceName)) {
+        cfg.neighborDeviceNames.push(deviceName)
+      }
+    }
+    return true
+  }
+
+  function addOspfNetwork(deviceName: string, network: string): boolean {
+    const cfg = ospfConfigs.value.find(o => o.deviceName === deviceName)
+    if (!cfg) return false
+    if (!cfg.networks.includes(network)) cfg.networks.push(network)
+    return true
+  }
+
+  // ── BGP ─────────────────────────────────────────────────────
+  function setBgpAs(deviceName: string, asn: number): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    if (!bgpConfigs.value.find(b => b.deviceName === deviceName)) {
+      bgpConfigs.value.push({ deviceName, asn, neighbors: [], networks: [] })
+    }
+    return true
+  }
+
+  function addBgpNeighbor(deviceName: string, peerIp: string, remoteAsn: number): boolean {
+    const cfg = bgpConfigs.value.find(b => b.deviceName === deviceName)
+    if (!cfg) return false
+    // 相手がBGP設定済みかどうかで状態を決める
+    const peerDevice = devices.value.find(d => d.interfaces.some(i => i.ip?.split('/')[0] === peerIp))
+    const peerCfg = peerDevice ? bgpConfigs.value.find(b => b.deviceName === peerDevice.name) : null
+    const state = peerCfg ? 'established' : 'active'
+    cfg.neighbors.push({ ip: peerIp, remoteAsn, deviceName: peerDevice?.name, state })
+    // 相手側にも自動追記
+    if (peerCfg && peerDevice) {
+      const myDevice = devices.value.find(d => d.name === deviceName)
+      const myIp = myDevice?.interfaces[0]?.ip?.split('/')[0]
+      if (myIp && !peerCfg.neighbors.find(n => n.ip === myIp)) {
+        peerCfg.neighbors.push({ ip: myIp, remoteAsn: cfg.asn, deviceName, state: 'established' })
+        // 相手の state も established に更新
+        const existing = cfg.neighbors.find(n => n.ip === peerIp)
+        if (existing) existing.state = 'established'
+      }
+    }
+    return true
+  }
+
+  // ── LB ──────────────────────────────────────────────────────
+  function createLb(deviceName: string, vip: string): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    if (lbConfigs.value.find(l => l.deviceName === deviceName)) return false
+    lbConfigs.value.push({
+      id: `lb-${Date.now()}`,
+      deviceName,
+      vip,
+      algorithm: 'round-robin',
+      backends: [],
+    })
+    return true
+  }
+
+  function addLbBackend(deviceName: string, backendName: string, backendIp: string): boolean {
+    const cfg = lbConfigs.value.find(l => l.deviceName === deviceName)
+    if (!cfg) return false
+    if (cfg.backends.find(b => b.name === backendName)) return false
+    cfg.backends.push({ name: backendName, ip: backendIp, healthy: true })
+    return true
+  }
+
   function loadScenario(scenario: import('@/lessons').LessonScenario) {
     // 既存状態をリセット
     devices.value = []
@@ -272,6 +503,12 @@ export const useTopologyStore = defineStore('topology', () => {
     routingTables.value = {}
     aclRules.value = {}
     lastPingEvent.value = null
+    stpLinks.value   = {}
+    bondGroups.value = []
+    vrrpGroups.value = []
+    ospfConfigs.value = []
+    bgpConfigs.value  = []
+    lbConfigs.value   = []
 
     // デバイスを追加
     for (const sd of scenario.devices) {
@@ -322,6 +559,12 @@ export const useTopologyStore = defineStore('topology', () => {
     routingTables.value = {}
     lastPingEvent.value = null
     aclRules.value = {}
+    stpLinks.value   = {}
+    bondGroups.value = []
+    vrrpGroups.value = []
+    ospfConfigs.value = []
+    bgpConfigs.value  = []
+    lbConfigs.value   = []
   }
 
   return {
@@ -349,6 +592,13 @@ export const useTopologyStore = defineStore('topology', () => {
     addAclRule,
     getAclRules,
     getAllAclRules,
+    stpLinks, bondGroups, vrrpGroups, ospfConfigs, bgpConfigs, lbConfigs,
+    enableStp, getStpState,
+    createBond, addBondMember,
+    addVrrpMember,
+    enableOspf, addOspfNetwork,
+    setBgpAs, addBgpNeighbor,
+    createLb, addLbBackend,
     loadScenario,
     triggerPing,
     reset,

@@ -40,6 +40,45 @@ const vlanZones = computed(() => {
   }).filter((z): z is NonNullable<typeof z> => z !== null)
 })
 
+// ── STP: blocking リンクの検出 ──────────────────────────────
+const blockingLinks = computed(() =>
+  store.links
+    .filter(l => store.getStpState(l.id) === 'blocking')
+    .map(l => {
+      const a = store.devices.find(d => d.id === l.from)
+      const b = store.devices.find(d => d.id === l.to)
+      if (!a || !b) return null
+      return { id: l.id, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+    })
+    .filter((l): l is NonNullable<typeof l> => l !== null)
+)
+
+// ── VRRP: VIP ラベル ─────────────────────────────────────────
+const vrrpLabels = computed(() =>
+  store.vrrpGroups.map(g => {
+    const master = g.members.find(m => m.isMaster)
+    if (!master) return null
+    const device = store.devices.find(d => d.name === master.deviceName)
+    if (!device) return null
+    return { vip: g.vip, x: device.x, y: device.y - 52 }
+  }).filter((v): v is NonNullable<typeof v> => v !== null)
+)
+
+// ── LB: バックエンドへのファンアウト線 ──────────────────────
+const lbFanouts = computed(() => {
+  const result: { x1: number; y1: number; x2: number; y2: number; vip: string }[] = []
+  for (const cfg of store.lbConfigs) {
+    const lbDev = store.devices.find(d => d.name === cfg.deviceName)
+    if (!lbDev) continue
+    for (const be of cfg.backends) {
+      const beDev = store.devices.find(d => d.interfaces.some(i => i.ip?.split('/')[0] === be.ip))
+      if (!beDev) continue
+      result.push({ x1: lbDev.x, y1: lbDev.y, x2: beDev.x, y2: beDev.y, vip: cfg.vip })
+    }
+  }
+  return result
+})
+
 // ── リンク描画 ───────────────────────────────────────────────
 const linkPaths = computed(() =>
   store.links.map(link => {
@@ -259,6 +298,52 @@ onUnmounted(() => {
           stroke="#334155"
           stroke-width="2"
           stroke-linecap="round"
+        />
+      </g>
+
+      <!-- STP blocking リンク（橙色破線でオーバーレイ） -->
+      <g>
+        <line
+          v-for="bl in blockingLinks"
+          :key="'stp-' + bl.id"
+          :x1="bl.x1" :y1="bl.y1" :x2="bl.x2" :y2="bl.y2"
+          stroke="#f97316"
+          stroke-width="3"
+          stroke-dasharray="8 5"
+          opacity="0.85"
+        />
+        <text
+          v-for="bl in blockingLinks"
+          :key="'stp-label-' + bl.id"
+          :x="(bl.x1 + bl.x2) / 2"
+          :y="(bl.y1 + bl.y2) / 2 - 8"
+          text-anchor="middle"
+          font-size="10"
+          fill="#f97316"
+          font-family="monospace"
+        >BLOCKING</text>
+      </g>
+
+      <!-- VRRP VIP ラベル -->
+      <g>
+        <g v-for="vl in vrrpLabels" :key="vl.vip" :transform="`translate(${vl.x}, ${vl.y})`">
+          <rect x="-38" y="-12" width="76" height="22" rx="6" fill="#7c3aed44" stroke="#7c3aed" stroke-width="1"/>
+          <text text-anchor="middle" y="4" font-size="10" fill="#c4b5fd" font-family="monospace">
+            👑 VIP: {{ vl.vip }}
+          </text>
+        </g>
+      </g>
+
+      <!-- LB ファンアウト線 -->
+      <g>
+        <line
+          v-for="(f, i) in lbFanouts"
+          :key="'lb-fan-' + i"
+          :x1="f.x1" :y1="f.y1" :x2="f.x2" :y2="f.y2"
+          stroke="#06b6d4"
+          stroke-width="1.5"
+          stroke-dasharray="5 3"
+          opacity="0.7"
         />
       </g>
 

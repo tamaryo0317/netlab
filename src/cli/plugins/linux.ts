@@ -106,6 +106,28 @@ export const linuxPlugin: CommandPlugin = {
   traceroute <ip>                        経路追跡
   ip neigh show [device]                 ARPテーブルを表示
 
+【冗長化コマンド (Phase 4)】
+  spanning-tree enable dev <switch>          STP を有効化
+  show spanning-tree                         STP 状態表示
+  ip link add <bond> type bond mode 802.3ad dev <device>  ボンド作成
+  ip link set <peer> master <bond> dev <device>           ボンドメンバー追加
+  show bonding                               ボンドグループ表示
+  ip vrrp <id> ip <vip> dev <device>        VRRP VIP 設定
+  ip vrrp <id> priority <prio> dev <device> VRRP 優先度設定
+  show vrrp                                  VRRP 状態表示
+  ip ospf enable [area <area>] dev <device> OSPF 有効化
+  ip ospf network <cidr> area <area> dev <device>  OSPF ネットワーク追加
+  show ip ospf neighbor                      OSPF ネイバー表示
+  show ip ospf route                         OSPF 経路表示
+  ip bgp as <asn> dev <device>              BGP AS 設定
+  ip bgp neighbor <ip> remote-as <asn> dev <device>  BGP ネイバー追加
+  show ip bgp summary                        BGP サマリー表示
+  show ip bgp                                BGP 経路表示
+  lb create <device> [vip <ip>]             LB 設定
+  lb vip <ip> dev <device>                  LB VIP 設定
+  lb backend add <name> <ip> dev <device>   LB バックエンド追加
+  show lb                                    LB 設定表示
+
 【その他】
   clear     ターミナルをクリア
   reset     全設定をリセット
@@ -557,6 +579,446 @@ export const linuxPlugin: CommandPlugin = {
           output: lines.join('\n'),
           type: 'info',
         }
+      },
+    },
+
+    // spanning-tree enable dev <switch>
+    {
+      pattern: /^spanning-tree\s+enable\s+dev\s+(\S+)$/i,
+      hint: 'spanning-tree enable dev <switch>',
+      description: 'STP を有効化',
+      execute: (match, store): CommandResult => {
+        const name = match[1]
+        if (!store.deviceByName(name)) {
+          return { success: false, output: `エラー: デバイス "${name}" が存在しません。`, type: 'error' }
+        }
+        const ok = store.enableStp(name)
+        if (!ok) return { success: false, output: `エラー: STP の有効化に失敗しました。`, type: 'error' }
+        return {
+          success: true,
+          output: `✅ ${name} で STP を有効化しました。ループ検出が開始されます。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show spanning-tree
+    {
+      pattern: /^show\s+spanning-tree$/i,
+      hint: 'show spanning-tree',
+      description: 'STP 状態を表示',
+      execute: (_match, store): CommandResult => {
+        if (store.links.length === 0) {
+          return { success: true, output: 'リンクがありません。', type: 'info' }
+        }
+        const lines: string[] = ['【Spanning Tree 状態】']
+        for (const link of store.links) {
+          const a = store.devices.find(d => d.id === link.from)
+          const b = store.devices.find(d => d.id === link.to)
+          if (!a || !b) continue
+          const state = store.getStpState(link.id)
+          const stateLabel: Record<string, string> = {
+            forwarding: '✅ FORWARDING',
+            blocking:   '🚫 BLOCKING  ',
+            listening:  '👂 LISTENING ',
+            learning:   '📚 LEARNING  ',
+            disabled:   '❌ DISABLED  ',
+          }
+          lines.push(`  ${a.name} ↔ ${b.name}  ${stateLabel[state] ?? state}`)
+        }
+        return { success: true, output: lines.join('\n'), type: 'info' }
+      },
+    },
+
+    // ip link add <bond> type bond mode 802.3ad dev <device>
+    {
+      pattern: /^ip\s+link\s+add\s+(\S+)\s+type\s+bond(?:\s+mode\s+(\S+))?\s+dev\s+(\S+)$/i,
+      hint: 'ip link add <bond> type bond mode 802.3ad dev <device>',
+      description: 'ボンドインターフェースを作成',
+      execute: (match, store): CommandResult => {
+        const bondName  = match[1]
+        const mode      = (match[2] ?? '802.3ad') as '802.3ad' | 'active-backup'
+        const devName   = match[3]
+        if (!store.deviceByName(devName)) {
+          return { success: false, output: `エラー: デバイス "${devName}" が存在しません。`, type: 'error' }
+        }
+        const ok = store.createBond(devName, bondName, mode)
+        if (!ok) return { success: false, output: `エラー: "${bondName}" はすでに存在します。`, type: 'error' }
+        return {
+          success: true,
+          output: `✅ ${devName} に ${bondName} (mode: ${mode}) を作成しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // ip link set <peer> master <bond> dev <device>
+    {
+      pattern: /^ip\s+link\s+set\s+(\S+)\s+master\s+(\S+)\s+dev\s+(\S+)$/i,
+      hint: 'ip link set <peer> master <bond> dev <device>',
+      description: 'リンクをボンドグループに追加',
+      execute: (match, store): CommandResult => {
+        const peerName = match[1]
+        const bondName = match[2]
+        const devName  = match[3]
+        const ok = store.addBondMember(devName, bondName, peerName)
+        if (!ok) {
+          return {
+            success: false,
+            output: `エラー: ボンドメンバーの追加に失敗しました。\n💡 デバイス名・ボンド名・接続状態を確認してください。`,
+            type: 'error',
+          }
+        }
+        return {
+          success: true,
+          output: `✅ ${devName} → ${peerName} のリンクを ${bondName} に追加しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show bonding
+    {
+      pattern: /^show\s+bonding$/i,
+      hint: 'show bonding',
+      description: 'ボンドグループ一覧を表示',
+      execute: (_match, store): CommandResult => {
+        if (store.bondGroups.length === 0) {
+          return { success: true, output: 'ボンドグループがありません。', type: 'info' }
+        }
+        const lines: string[] = ['【Bonding グループ】']
+        for (const bg of store.bondGroups) {
+          lines.push(`  ${bg.deviceName}/${bg.name}  mode: ${bg.mode}  メンバー: ${bg.memberLinkIds.length} リンク`)
+        }
+        return { success: true, output: lines.join('\n'), type: 'info' }
+      },
+    },
+
+    // ip vrrp <id> ip <vip> dev <device>
+    {
+      pattern: /^ip\s+vrrp\s+(\d+)\s+ip\s+(\S+)\s+dev\s+(\S+)$/i,
+      hint: 'ip vrrp <id> ip <vip> dev <device>',
+      description: 'VRRP グループに VIP を設定',
+      execute: (match, store): CommandResult => {
+        const groupId = parseInt(match[1])
+        const vip     = match[2]
+        const devName = match[3]
+        if (!store.deviceByName(devName)) {
+          return { success: false, output: `エラー: デバイス "${devName}" が存在しません。`, type: 'error' }
+        }
+        store.addVrrpMember(groupId, vip, devName, 100)
+        return {
+          success: true,
+          output: `✅ ${devName} を VRRP グループ ${groupId} (VIP: ${vip}) に追加しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // ip vrrp <id> priority <prio> dev <device>
+    {
+      pattern: /^ip\s+vrrp\s+(\d+)\s+priority\s+(\d+)\s+dev\s+(\S+)$/i,
+      hint: 'ip vrrp <id> priority <1-254> dev <device>',
+      description: 'VRRP 優先度を設定',
+      execute: (match, store): CommandResult => {
+        const groupId  = parseInt(match[1])
+        const priority = parseInt(match[2])
+        const devName  = match[3]
+        const group = store.vrrpGroups.find(g => g.id === groupId)
+        if (!group) {
+          return { success: false, output: `エラー: VRRP グループ ${groupId} が存在しません。先に "ip vrrp ${groupId} ip <vip> dev <device>" を実行してください。`, type: 'error' }
+        }
+        store.addVrrpMember(groupId, group.vip, devName, priority)
+        return {
+          success: true,
+          output: `✅ ${devName} の VRRP ${groupId} 優先度を ${priority} に設定しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show vrrp
+    {
+      pattern: /^show\s+vrrp$/i,
+      hint: 'show vrrp',
+      description: 'VRRP 状態を表示',
+      execute: (_match, store): CommandResult => {
+        if (store.vrrpGroups.length === 0) {
+          return { success: true, output: 'VRRP グループがありません。', type: 'info' }
+        }
+        const lines: string[] = ['【VRRP グループ】']
+        for (const g of store.vrrpGroups) {
+          lines.push(`  グループ ${g.id}  VIP: ${g.vip}`)
+          for (const m of g.members) {
+            const role = m.isMaster ? '👑 MASTER' : '   BACKUP'
+            lines.push(`    ${role}  ${m.deviceName.padEnd(10)} priority: ${m.priority}`)
+          }
+        }
+        return { success: true, output: lines.join('\n'), type: 'info' }
+      },
+    },
+
+    // ip ospf enable [area <area>] dev <device>
+    {
+      pattern: /^ip\s+ospf\s+enable(?:\s+area\s+(\S+))?\s+dev\s+(\S+)$/i,
+      hint: 'ip ospf enable [area <area>] dev <device>',
+      description: 'OSPF を有効化',
+      execute: (match, store): CommandResult => {
+        const area    = match[1] ?? '0.0.0.0'
+        const devName = match[2]
+        if (!store.deviceByName(devName)) {
+          return { success: false, output: `エラー: デバイス "${devName}" が存在しません。`, type: 'error' }
+        }
+        store.enableOspf(devName, area)
+        const cfg = store.ospfConfigs.find(o => o.deviceName === devName)
+        const neighbors = cfg?.neighborDeviceNames.join(', ') || 'なし'
+        return {
+          success: true,
+          output: `✅ ${devName} で OSPF を有効化しました（エリア: ${area}）\n   ネイバー: ${neighbors}`,
+          type: 'success',
+        }
+      },
+    },
+
+    // ip ospf network <cidr> area <area> dev <device>
+    {
+      pattern: /^ip\s+ospf\s+network\s+(\S+)\s+area\s+(\S+)\s+dev\s+(\S+)$/i,
+      hint: 'ip ospf network <cidr> area <area> dev <device>',
+      description: 'OSPF にネットワークを追加',
+      execute: (match, store): CommandResult => {
+        const network = match[1]
+        const area    = match[2]
+        const devName = match[3]
+        if (!store.ospfConfigs.find(o => o.deviceName === devName)) {
+          store.enableOspf(devName, area)
+        }
+        store.addOspfNetwork(devName, network)
+        return {
+          success: true,
+          output: `✅ ${devName} に OSPF ネットワーク ${network} (エリア ${area}) を追加しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show ip ospf neighbor
+    {
+      pattern: /^show\s+ip\s+ospf\s+neighbor$/i,
+      hint: 'show ip ospf neighbor',
+      description: 'OSPF ネイバーを表示',
+      execute: (_match, store): CommandResult => {
+        if (store.ospfConfigs.length === 0) {
+          return { success: true, output: 'OSPF が設定されていません。', type: 'info' }
+        }
+        const lines: string[] = ['【OSPF ネイバーテーブル】', '  Neighbor ID    State      Device']
+        for (const cfg of store.ospfConfigs) {
+          for (const nb of cfg.neighborDeviceNames) {
+            const nbDevice = store.devices.find(d => d.name === nb)
+            const nbIp = nbDevice?.interfaces[0]?.ip?.split('/')[0] ?? '?'
+            lines.push(`  ${nbIp.padEnd(15)} FULL/DR    ${cfg.deviceName} ↔ ${nb}`)
+          }
+        }
+        return { success: true, output: lines.join('\n'), type: 'info' }
+      },
+    },
+
+    // show ip ospf route
+    {
+      pattern: /^show\s+ip\s+ospf\s+route$/i,
+      hint: 'show ip ospf route',
+      description: 'OSPF 経路テーブルを表示',
+      execute: (_match, store): CommandResult => {
+        if (store.ospfConfigs.length === 0) {
+          return { success: true, output: 'OSPF が設定されていません。', type: 'info' }
+        }
+        const lines: string[] = ['【OSPF 経路テーブル】']
+        for (const cfg of store.ospfConfigs) {
+          if (cfg.networks.length === 0) continue
+          lines.push(`  [${cfg.deviceName}]`)
+          for (const net of cfg.networks) {
+            lines.push(`    O  ${net}  [110/1] via OSPF area ${cfg.area}`)
+          }
+        }
+        return { success: true, output: lines.length > 1 ? lines.join('\n') : 'OSPF 経路がありません。', type: 'info' }
+      },
+    },
+
+    // ip bgp as <asn> dev <device>
+    {
+      pattern: /^ip\s+bgp\s+as\s+(\d+)\s+dev\s+(\S+)$/i,
+      hint: 'ip bgp as <asn> dev <device>',
+      description: 'BGP AS 番号を設定',
+      execute: (match, store): CommandResult => {
+        const asn     = parseInt(match[1])
+        const devName = match[2]
+        if (!store.deviceByName(devName)) {
+          return { success: false, output: `エラー: デバイス "${devName}" が存在しません。`, type: 'error' }
+        }
+        store.setBgpAs(devName, asn)
+        return {
+          success: true,
+          output: `✅ ${devName} の BGP AS 番号を ${asn} に設定しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // ip bgp neighbor <ip> remote-as <asn> dev <device>
+    {
+      pattern: /^ip\s+bgp\s+neighbor\s+(\S+)\s+remote-as\s+(\d+)\s+dev\s+(\S+)$/i,
+      hint: 'ip bgp neighbor <ip> remote-as <asn> dev <device>',
+      description: 'BGP ネイバーを追加',
+      execute: (match, store): CommandResult => {
+        const peerIp    = match[1]
+        const remoteAsn = parseInt(match[2])
+        const devName   = match[3]
+        const cfg = store.bgpConfigs.find(b => b.deviceName === devName)
+        if (!cfg) {
+          return {
+            success: false,
+            output: `エラー: ${devName} の BGP AS が未設定です。先に "ip bgp as <asn> dev ${devName}" を実行してください。`,
+            type: 'error',
+          }
+        }
+        const ok = store.addBgpNeighbor(devName, peerIp, remoteAsn)
+        if (!ok) return { success: false, output: `エラー: BGP ネイバーの追加に失敗しました。`, type: 'error' }
+        const neighbor = cfg.neighbors.find(n => n.ip === peerIp)
+        const stateLabel = neighbor?.state === 'established' ? '✅ Established' : '⏳ Active（相手の設定待ち）'
+        return {
+          success: true,
+          output: `✅ ${devName} に BGP ネイバー ${peerIp} (AS ${remoteAsn}) を追加しました。\n   状態: ${stateLabel}`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show ip bgp summary
+    {
+      pattern: /^show\s+ip\s+bgp\s+summary$/i,
+      hint: 'show ip bgp summary',
+      description: 'BGP サマリーを表示',
+      execute: (_match, store): CommandResult => {
+        if (store.bgpConfigs.length === 0) {
+          return { success: true, output: 'BGP が設定されていません。', type: 'info' }
+        }
+        const lines: string[] = ['【BGP サマリー】', '  デバイス     AS      ネイバー  状態']
+        for (const cfg of store.bgpConfigs) {
+          for (const nb of cfg.neighbors) {
+            const stateStr = nb.state === 'established' ? '✅ Established' : '⏳ Active'
+            lines.push(`  ${cfg.deviceName.padEnd(10)} ${String(cfg.asn).padEnd(8)} ${nb.ip.padEnd(16)} ${stateStr}`)
+          }
+        }
+        return { success: true, output: lines.join('\n'), type: 'info' }
+      },
+    },
+
+    // show ip bgp
+    {
+      pattern: /^show\s+ip\s+bgp$/i,
+      hint: 'show ip bgp',
+      description: 'BGP 経路テーブルを表示',
+      execute: (_match, store): CommandResult => {
+        if (store.bgpConfigs.length === 0) {
+          return { success: true, output: 'BGP が設定されていません。', type: 'info' }
+        }
+        const lines: string[] = ['【BGP 経路テーブル】', '  Network          Next Hop        AS-PATH']
+        for (const cfg of store.bgpConfigs) {
+          for (const nb of cfg.neighbors) {
+            if (nb.state !== 'established') continue
+            const peerCfg = store.bgpConfigs.find(b => b.deviceName === nb.deviceName)
+            if (!peerCfg) continue
+            const peerDevice = store.devices.find(d => d.name === peerCfg.deviceName)
+            for (const iface of peerDevice?.interfaces ?? []) {
+              if (!iface.ip) continue
+              const [net] = iface.ip.split('/')
+              lines.push(`  ${iface.ip.padEnd(18)} ${net.padEnd(16)} ${nb.remoteAsn}`)
+            }
+          }
+        }
+        return { success: true, output: lines.length > 2 ? lines.join('\n') : 'BGP 経路がありません。', type: 'info' }
+      },
+    },
+
+    // lb create <name> [vip <ip>]
+    {
+      pattern: /^lb\s+create\s+(\S+)(?:\s+vip\s+(\S+))?$/i,
+      hint: 'lb create <device> [vip <ip>]',
+      description: 'ロードバランサーを設定',
+      execute: (match, store): CommandResult => {
+        const devName = match[1]
+        const vip     = match[2] ?? '0.0.0.0'
+        if (!store.deviceByName(devName)) {
+          return { success: false, output: `エラー: デバイス "${devName}" が存在しません。\n💡 先に "add server <名前>" でデバイスを追加してください。`, type: 'error' }
+        }
+        const ok = store.createLb(devName, vip)
+        if (!ok) return { success: false, output: `エラー: ${devName} にはすでに LB が設定されています。`, type: 'error' }
+        return {
+          success: true,
+          output: `✅ ${devName} をロードバランサーとして設定しました${vip !== '0.0.0.0' ? '（VIP: ' + vip + '）' : ''}。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // lb vip <ip> dev <device>
+    {
+      pattern: /^lb\s+vip\s+(\S+)\s+dev\s+(\S+)$/i,
+      hint: 'lb vip <ip> dev <device>',
+      description: 'LB に VIP を設定',
+      execute: (match, store): CommandResult => {
+        const vip     = match[1]
+        const devName = match[2]
+        const cfg = store.lbConfigs.find(l => l.deviceName === devName)
+        if (!cfg) {
+          return { success: false, output: `エラー: ${devName} に LB が設定されていません。先に "lb create ${devName}" を実行してください。`, type: 'error' }
+        }
+        cfg.vip = vip
+        return { success: true, output: `✅ ${devName} の VIP を ${vip} に設定しました。`, type: 'success' }
+      },
+    },
+
+    // lb backend add <name> <ip> dev <device>
+    {
+      pattern: /^lb\s+backend\s+add\s+(\S+)\s+(\S+)\s+dev\s+(\S+)$/i,
+      hint: 'lb backend add <name> <ip> dev <device>',
+      description: 'LB にバックエンドを追加',
+      execute: (match, store): CommandResult => {
+        const backendName = match[1]
+        const backendIp   = match[2]
+        const devName     = match[3]
+        const ok = store.addLbBackend(devName, backendName, backendIp)
+        if (!ok) {
+          return { success: false, output: `エラー: バックエンドの追加に失敗しました。LB の設定と名前の重複を確認してください。`, type: 'error' }
+        }
+        return {
+          success: true,
+          output: `✅ ${devName} にバックエンド ${backendName} (${backendIp}) を追加しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // show lb
+    {
+      pattern: /^show\s+lb$/i,
+      hint: 'show lb',
+      description: 'ロードバランサー設定を表示',
+      execute: (_match, store): CommandResult => {
+        if (store.lbConfigs.length === 0) {
+          return { success: true, output: 'ロードバランサーが設定されていません。', type: 'info' }
+        }
+        const lines: string[] = ['【ロードバランサー設定】']
+        for (const cfg of store.lbConfigs) {
+          lines.push(`  LB: ${cfg.deviceName}  VIP: ${cfg.vip}  アルゴリズム: ${cfg.algorithm}`)
+          lines.push(`  バックエンド:`)
+          if (cfg.backends.length === 0) {
+            lines.push('    （なし）')
+          }
+          for (const b of cfg.backends) {
+            lines.push(`    ${b.healthy ? '✅' : '❌'} ${b.name.padEnd(12)} ${b.ip}`)
+          }
+        }
+        return { success: true, output: lines.join('\n'), type: 'info' }
       },
     },
 
