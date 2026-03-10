@@ -44,6 +44,16 @@ export interface RouteEntry {
   metric: number
 }
 
+export interface AclRule {
+  id: string
+  chain: 'INPUT' | 'FORWARD' | 'OUTPUT'
+  srcCidr?: string
+  dstCidr?: string
+  protocol: 'tcp' | 'udp' | 'icmp' | 'all'
+  dstPort?: number
+  action: 'ACCEPT' | 'DROP' | 'REJECT'
+}
+
 export interface PingEvent {
   id: string
   fromDeviceId: string
@@ -58,6 +68,7 @@ export const useTopologyStore = defineStore('topology', () => {
   const vlans = ref<Record<number, VlanConfig>>({})
   const routingTables = ref<Record<string, RouteEntry[]>>({})
   const lastPingEvent = ref<PingEvent | null>(null)
+  const aclRules = ref<Record<string, AclRule[]>>({})  // device.name → rules
 
   const deviceByName = computed(() => {
     return (name: string) => devices.value.find(d => d.name === name)
@@ -231,6 +242,72 @@ export const useTopologyStore = defineStore('topology', () => {
     )
   }
 
+  function addAclRule(deviceName: string, rule: Omit<AclRule, 'id'>): boolean {
+    const device = devices.value.find(d => d.name === deviceName)
+    if (!device) return false
+    if (!aclRules.value[deviceName]) aclRules.value[deviceName] = []
+    aclRules.value[deviceName].push({
+      ...rule,
+      id: `acl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    })
+    return true
+  }
+
+  function getAclRules(deviceName: string): AclRule[] {
+    return aclRules.value[deviceName] ?? []
+  }
+
+  // 全デバイスの ACL をまとめて返す（ping チェック用）
+  function getAllAclRules(): { deviceName: string; rule: AclRule }[] {
+    return Object.entries(aclRules.value).flatMap(([deviceName, rules]) =>
+      rules.map(rule => ({ deviceName, rule }))
+    )
+  }
+
+  function loadScenario(scenario: import('@/lessons').LessonScenario) {
+    // 既存状態をリセット
+    devices.value = []
+    links.value = []
+    vlans.value = {}
+    routingTables.value = {}
+    aclRules.value = {}
+    lastPingEvent.value = null
+
+    // デバイスを追加
+    for (const sd of scenario.devices) {
+      const device: Device = {
+        id: `dev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: sd.type,
+        name: sd.name,
+        x: sd.x,
+        y: sd.y,
+        interfaces: [{ id: 'if-0', name: 'eth0', ip: sd.ip, up: !sd.ifDown }],
+      }
+      devices.value.push(device)
+      routingTables.value[device.id] = []
+    }
+
+    // リンクを追加
+    for (const [nameA, nameB] of scenario.links) {
+      const a = devices.value.find(d => d.name === nameA)
+      const b = devices.value.find(d => d.name === nameB)
+      if (!a || !b) continue
+      links.value.push({
+        id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        from: a.id,
+        to: b.id,
+        isTrunk: false,
+      })
+    }
+
+    // ルートを追加
+    for (const r of scenario.routes ?? []) {
+      const device = devices.value.find(d => d.name === r.deviceName)
+      if (!device) continue
+      routingTables.value[device.id].push({ prefix: '0.0.0.0/0', via: r.via, metric: 0 })
+    }
+  }
+
   function triggerPing(event: Omit<PingEvent, 'id'>) {
     lastPingEvent.value = {
       ...event,
@@ -244,6 +321,7 @@ export const useTopologyStore = defineStore('topology', () => {
     vlans.value = {}
     routingTables.value = {}
     lastPingEvent.value = null
+    aclRules.value = {}
   }
 
   return {
@@ -267,6 +345,11 @@ export const useTopologyStore = defineStore('topology', () => {
     setPortVlan,
     setTrunk,
     getVlanMembers,
+    aclRules,
+    addAclRule,
+    getAclRules,
+    getAllAclRules,
+    loadScenario,
     triggerPing,
     reset,
   }

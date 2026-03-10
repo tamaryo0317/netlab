@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { useLessonStore } from '@/stores/lesson'
 import { useTopologyStore } from '@/stores/topology'
+import { useTerminalStore } from '@/stores/terminal'
 import { computed, ref } from 'vue'
 import { lessons } from '@/lessons'
 
 const lessonStore = useLessonStore()
 const topologyStore = useTopologyStore()
+const terminalStore = useTerminalStore()
 const lesson = computed(() => lessonStore.currentLesson)
 const steps = computed(() => lessonStore.currentSteps)
 
@@ -16,8 +18,16 @@ const completedCount = computed(() => steps.value.filter(s => s.completed).lengt
 const totalCount = computed(() => lesson.value?.steps.length ?? 0)
 
 function selectLesson(id: number) {
+  const selectedLesson = lessons.find(l => l.id === id)
   lessonStore.setLesson(id)
   topologyStore.reset()
+
+  // シナリオがある場合は事前構成を読み込む
+  if (selectedLesson?.initialScenario) {
+    topologyStore.loadScenario(selectedLesson.initialScenario)
+    terminalStore.addOutput(selectedLesson.initialScenario.description, 'system')
+  }
+
   panelMode.value = 'steps'
 }
 

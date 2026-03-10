@@ -8,6 +8,14 @@ function ipToInt(ip: string): number {
   return ip.split('.').reduce((acc, oct) => (acc << 8) + parseInt(oct), 0)
 }
 
+function cidrContains(cidr: string, ip: string): boolean {
+  const [network, prefixStr] = cidr.split('/')
+  if (!prefixStr) return network === ip
+  const prefix = parseInt(prefixStr)
+  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0
+  return (ipToInt(network) & mask) >>> 0 === (ipToInt(ip) & mask) >>> 0
+}
+
 function hasDefaultRoute(deviceName: string, store: TopologyStore): boolean {
   return store.getRoutingTable(deviceName).some(
     r => r.prefix === '0.0.0.0/0' || r.prefix === 'default'
@@ -89,6 +97,14 @@ export const linuxPlugin: CommandPlugin = {
   vlan add <id> dev <switch>              VLANを作成
   bridge vlan add dev <port> vid <id>    ポートをVLANに割り当て
   show vlan                              VLAN一覧を表示
+
+【ACL/ファイアウォール】
+  iptables -A FORWARD [-s <src>] [-d <dst>] [-p <proto>] [--dport <port>] -j ACCEPT|DROP [dev <device>]
+  iptables -L [device]                   ACLルール一覧
+
+【診断コマンド】
+  traceroute <ip>                        経路追跡
+  ip neigh show [device]                 ARPテーブルを表示
 
 【その他】
   clear     ターミナルをクリア
@@ -544,6 +560,228 @@ export const linuxPlugin: CommandPlugin = {
       },
     },
 
+    // traceroute <ip>
+    {
+      pattern: /^traceroute\s+(\S+)$/i,
+      hint: 'traceroute <ip>',
+      description: '経路追跡',
+      execute: (match, store): CommandResult => {
+        const target = match[1]
+        const { device: source, reachable } = findSource(target, store)
+
+        if (!source) {
+          return {
+            success: false,
+            output: `エラー: IPアドレスが設定されたデバイスがありません。\n💡 "ip addr add" でIPを設定してください。`,
+            type: 'error',
+          }
+        }
+
+        const lines: string[] = [`traceroute to ${target}, 30 hops max`]
+        const routers = store.devices.filter(d => d.type === 'router')
+        let hopIndex = 1
+
+        if (reachable) {
+          // 送信元がルーターでなければ最初のルーターを中間ホップとして追加
+          if (source.type !== 'router' && routers.length > 0) {
+            const firstRouter = routers[0]
+            const routerIp = firstRouter.interfaces[0]?.ip?.split('/')[0] ?? firstRouter.name
+            const ms = (Math.random() * 2 + 0.5).toFixed(3)
+            lines.push(` ${hopIndex}  ${routerIp} (${firstRouter.name})     ${ms} ms`)
+            hopIndex++
+          }
+          // ターゲットIPを持つデバイスがあれば最終ホップとして追加
+          const toDevice = store.devices.find(d =>
+            d.interfaces.some(i => i.ip?.split('/')[0] === target)
+          )
+          if (toDevice) {
+            const ms = (Math.random() * 2 + 0.3).toFixed(3)
+            lines.push(` ${hopIndex}  ${target} (${toDevice.name})  ${ms} ms`)
+          } else {
+            const ms = (Math.random() * 2 + 0.3).toFixed(3)
+            lines.push(` ${hopIndex}  ${target}  ${ms} ms`)
+          }
+        } else {
+          // 到達不可: 最初のルーターまで表示して timeout
+          if (routers.length > 0) {
+            const firstRouter = routers[0]
+            const routerIp = firstRouter.interfaces[0]?.ip?.split('/')[0] ?? firstRouter.name
+            const ms = (Math.random() * 2 + 0.5).toFixed(3)
+            lines.push(` ${hopIndex}  ${routerIp} (${firstRouter.name})     ${ms} ms`)
+            hopIndex++
+          }
+          lines.push(` ${hopIndex}  * * *  Request timeout`)
+        }
+
+        return {
+          success: reachable,
+          output: lines.join('\n'),
+          type: reachable ? 'info' : 'error',
+        }
+      },
+    },
+
+    // ip neigh show [device]
+    {
+      pattern: /^ip\s+neigh\s+show(?:\s+(\S+))?$/i,
+      hint: 'ip neigh show [device]',
+      description: 'ARPテーブルを表示',
+      execute: (_match, store): CommandResult => {
+        if (store.devices.length === 0) {
+          return {
+            success: true,
+            output: 'デバイスがありません。',
+            type: 'info',
+          }
+        }
+
+        const lines: string[] = []
+        let macCounter = 1
+
+        for (const dev of store.devices) {
+          const iface = dev.interfaces[0]
+          if (!iface?.ip) continue
+          const [ip, prefixStr] = iface.ip.split('/')
+          const prefix = parseInt(prefixStr ?? '24')
+
+          // 同一サブネット上の他デバイスを列挙
+          for (const other of store.devices) {
+            if (other.id === dev.id) continue
+            for (const otherIface of other.interfaces) {
+              if (!otherIface.ip) continue
+              const [otherIp] = otherIface.ip.split('/')
+              if (cidrContains(`${ip}/${prefix}`, otherIp)) {
+                const mac = `00:11:22:33:44:${String(macCounter).padStart(2, '0')}`
+                macCounter++
+                lines.push(`${otherIp} dev eth0 lladdr ${mac} REACHABLE  # ${other.name}`)
+              }
+            }
+          }
+        }
+
+        return {
+          success: true,
+          output: lines.length ? lines.join('\n') : 'ARPテーブルが空です。デバイスにIPを設定してください。',
+          type: 'info',
+        }
+      },
+    },
+
+    // iptables -A <chain> [...] -j ACCEPT|DROP [dev <device>]
+    {
+      pattern: /^iptables\s+-A\s+(INPUT|FORWARD|OUTPUT)(?:\s+-s\s+(\S+))?(?:\s+-d\s+(\S+))?(?:\s+-p\s+(\S+))?(?:\s+--dport\s+(\d+))?(?:\s+-j\s+(ACCEPT|DROP|REJECT))(?:\s+dev\s+(\S+))?$/i,
+      hint: 'iptables -A <chain> [-s <src>] [-d <dst>] [-p <proto>] [--dport <port>] -j ACCEPT|DROP [dev <device>]',
+      description: 'ACLルールを追加',
+      execute: (match, store): CommandResult => {
+        const chain = match[1].toUpperCase() as 'INPUT' | 'FORWARD' | 'OUTPUT'
+        const srcCidr = match[2]
+        const dstCidr = match[3]
+        const protocol = (match[4]?.toLowerCase() ?? 'all') as 'tcp' | 'udp' | 'icmp' | 'all'
+        const dstPort = match[5] ? parseInt(match[5]) : undefined
+        const action = match[6].toUpperCase() as 'ACCEPT' | 'DROP' | 'REJECT'
+        const deviceName = match[7] ?? store.devices.find(d => d.type === 'router')?.name ?? ''
+
+        if (!deviceName) {
+          return {
+            success: false,
+            output: `エラー: デバイスが指定されていません。"dev <デバイス名>" を末尾に追加するか、ルーターを追加してください。`,
+            type: 'error',
+          }
+        }
+
+        if (!store.deviceByName(deviceName)) {
+          return {
+            success: false,
+            output: `エラー: デバイス "${deviceName}" が存在しません。`,
+            type: 'error',
+          }
+        }
+
+        const ok = store.addAclRule(deviceName, { chain, srcCidr, dstCidr, protocol, dstPort, action })
+        if (!ok) {
+          return {
+            success: false,
+            output: `エラー: デバイス "${deviceName}" へのACLルール追加に失敗しました。`,
+            type: 'error',
+          }
+        }
+
+        const srcPart = srcCidr ? ` ${srcCidr}` : ''
+        const dstPart = dstCidr ? ` → ${dstCidr}` : ''
+        const portPart = dstPort ? ` --dport ${dstPort}` : ''
+        return {
+          success: true,
+          output: `✅ [${deviceName}] ${chain}: ${action} ${protocol}${portPart}${srcPart}${dstPart}`,
+          type: 'success',
+        }
+      },
+    },
+
+    // iptables -L [device]
+    {
+      pattern: /^iptables\s+-L(?:\s+(\S+))?$/i,
+      hint: 'iptables -L [device]',
+      description: 'ACLルール一覧を表示',
+      execute: (match, store): CommandResult => {
+        const filterDevice = match[1]
+        const allRules = store.getAllAclRules()
+
+        if (allRules.length === 0) {
+          return {
+            success: true,
+            output: 'ACLルールが設定されていません。',
+            type: 'info',
+          }
+        }
+
+        const filtered = filterDevice
+          ? allRules.filter(({ deviceName }) => deviceName === filterDevice)
+          : allRules
+
+        if (filtered.length === 0) {
+          return {
+            success: true,
+            output: filterDevice
+              ? `デバイス "${filterDevice}" にACLルールはありません。`
+              : 'ACLルールが設定されていません。',
+            type: 'info',
+          }
+        }
+
+        // デバイス名ごとにグループ化して表示
+        const byDevice = new Map<string, typeof filtered>()
+        for (const entry of filtered) {
+          if (!byDevice.has(entry.deviceName)) byDevice.set(entry.deviceName, [])
+          byDevice.get(entry.deviceName)!.push(entry)
+        }
+
+        const lines: string[] = []
+        for (const [devName, entries] of byDevice) {
+          // chain でさらにグループ化
+          const byChain = new Map<string, typeof entries>()
+          for (const e of entries) {
+            if (!byChain.has(e.rule.chain)) byChain.set(e.rule.chain, [])
+            byChain.get(e.rule.chain)!.push(e)
+          }
+          for (const [chain, chainEntries] of byChain) {
+            lines.push(`[${devName}] Chain ${chain}`)
+            for (const { rule } of chainEntries) {
+              const srcPart = rule.srcCidr ? ` ${rule.srcCidr}` : ''
+              const dstPart = rule.dstCidr ? ` → ${rule.dstCidr}` : ''
+              const portPart = rule.dstPort ? `  dport:${rule.dstPort}` : ''
+              lines.push(`  ${rule.action.padEnd(7)} ${rule.protocol.padEnd(4)}${srcPart}${dstPart}${portPart}`)
+            }
+          }
+        }
+
+        return {
+          success: true,
+          output: lines.join('\n'),
+          type: 'info',
+        }
+      },
+    },
+
     // ping <ip>
     {
       pattern: /^ping\s+(\S+)$/i,
@@ -567,6 +805,30 @@ export const linuxPlugin: CommandPlugin = {
         )
 
         if (reachable) {
+          // ACLチェック（reachable でも DROP ルールがあれば失敗）
+          const allRules = store.getAllAclRules()
+          for (const { rule } of allRules) {
+            if (rule.action !== 'DROP' && rule.action !== 'REJECT') continue
+            if (rule.protocol !== 'icmp' && rule.protocol !== 'all') continue
+            // src/dst CIDR マッチ（簡易: IPアドレスの前半一致）
+            const srcMatch = !rule.srcCidr || source.interfaces.some(i => i.ip && cidrContains(rule.srcCidr!, i.ip.split('/')[0]))
+            const dstMatch = !rule.dstCidr || cidrContains(rule.dstCidr, target)
+            if (srcMatch && dstMatch) {
+              return {
+                success: false,
+                output: `PING ${target}:\nFrom ${source.name}: Packet filtered\n\n❌ ACLルールによってブロックされました。\n💡 "iptables -L" でルールを確認してください。`,
+                type: 'error',
+                animation: {
+                  kind: 'ping',
+                  fromDeviceId: source.id,
+                  toDeviceId: toDevice?.id,
+                  targetIp: target,
+                  success: false,
+                },
+              }
+            }
+          }
+
           return {
             success: true,
             output: `PING ${target} (${source.name} から):\n64 bytes from ${target}: icmp_seq=1 ttl=64 time=1.2 ms\n64 bytes from ${target}: icmp_seq=2 ttl=64 time=0.8 ms\n64 bytes from ${target}: icmp_seq=3 ttl=64 time=1.0 ms\n\n✅ ${target} への疎通確認成功！`,

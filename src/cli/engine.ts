@@ -13,6 +13,9 @@ const DEVICE_ARG_PATTERNS = [
   /^ip\s+route\s+show\s+(\S*)$/,       // ip route show <ここ>
   /^ip\s+route\s+add\s+\S+\s+via\s+\S+\s+dev\s+(\S*)$/, // ip route add ... dev <ここ>
   /^ip\s+route\s+add\s+default\s+via\s+\S+\s+dev\s+(\S*)$/, // ip route add default via x dev <ここ>
+  /^iptables\s+-L\s+(\S*)$/,             // iptables -L <device>
+  /^iptables\s+.*dev\s+(\S*)$/,          // iptables ... dev <device>
+  /^ip\s+neigh\s+show\s+(\S*)$/,        // ip neigh show <device>
 ]
 
 export class CLIEngine {

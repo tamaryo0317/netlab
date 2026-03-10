@@ -7,6 +7,39 @@ GitHub:  https://github.com/tamaryo0317/netlab
 
 ---
 
+## [0.5.0] — 2026-03-10
+
+### 追加: Phase 3 — 障害切り分け・ACL/ファイアウォール
+
+**変更ファイル**: `src/stores/topology.ts`, `src/cli/plugins/linux.ts`, `src/lessons/index.ts`, `src/components/panels/LeftPanel.vue`, `src/cli/engine.ts`
+
+#### topology.ts
+- `AclRule` 型追加（chain, srcCidr, dstCidr, protocol, dstPort, action）
+- `aclRules` リアクティブ状態追加（device.name → AclRule[]）
+- `addAclRule / getAclRules / getAllAclRules` アクション追加
+- `LessonScenario` を読み込む `loadScenario(scenario)` アクション追加
+  - デバイス・リンク・ルートを一括セットアップ、ifDown で DOWN 状態のIF配置も対応
+
+#### linux.ts（CLIプラグイン）
+- `traceroute <ip>` コマンド追加: ホップ表示・到達不可時は * * * timeout
+- `ip neigh show [device]` コマンド追加: 同一サブネットの ARP エントリを擬似表示
+- `iptables -A <chain> [...] -j ACCEPT|DROP [dev <device>]` コマンド追加
+- `iptables -L [device]` コマンド追加: ACLルール一覧表示
+- `ping` コマンドに ACL チェック追加: ICMP DROP ルールがある場合は Packet filtered エラー
+- `cidrContains(cidr, ip)` ヘルパー関数追加
+
+#### lessons/index.ts
+- `ScenarioDevice`, `LessonScenario` 型追加
+- `Lesson` に `initialScenario?: LessonScenario` フィールド追加
+- Lesson 07「障害切り分け・デバッグ」（6ステップ, phase 3）: PC1のIF DOWN・IP未設定・ルートなしの3重障害シナリオ
+- Lesson 08「ACL・ファイアウォール基礎」（6ステップ, phase 3）: FW1経由の2サブネット構成、iptablesでHTTP許可/SSH DROP/ICMP DROPを設定
+
+#### LeftPanel.vue
+- `selectLesson()` が `initialScenario` を持つレッスン選択時に `topologyStore.loadScenario()` を呼び出し
+- シナリオ説明文をターミナルに `system` タイプで出力
+
+---
+
 ## [0.4.0] — 2026-03-10
 
 ### 追加: Phase 2 VLAN機能
