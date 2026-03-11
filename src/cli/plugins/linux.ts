@@ -80,6 +80,7 @@ export const linuxPlugin: CommandPlugin = {
   add switch <name>           スイッチを追加
   add pc <name>               PCを追加
   add server <name>           サーバーを追加
+  remove <name>               デバイスを削除（接続リンクも同時に削除）
   connect <A> <B>             2台を接続
   show topology               トポロジーを表示
 
@@ -188,6 +189,29 @@ export const linuxPlugin: CommandPlugin = {
         return {
           success: true,
           output: `✅ ${typeLabel[type]} "${name}" をキャンバスに追加しました。`,
+          type: 'success',
+        }
+      },
+    },
+
+    // remove <name>
+    {
+      pattern: /^remove\s+(\S+)$/i,
+      hint: 'remove <name>',
+      description: 'デバイスを削除',
+      execute: (match, store): CommandResult => {
+        const name = match[1]
+        const removed = store.removeDevice(name)
+        if (!removed) {
+          return {
+            success: false,
+            output: `エラー: デバイス "${name}" が存在しません。\n💡 "show topology" で現在のデバイス一覧を確認してください。`,
+            type: 'error',
+          }
+        }
+        return {
+          success: true,
+          output: `🗑 デバイス "${name}" を削除しました（接続リンクも同時に削除）。`,
           type: 'success',
         }
       },

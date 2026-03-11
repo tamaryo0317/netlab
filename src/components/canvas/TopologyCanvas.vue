@@ -100,6 +100,24 @@ function resetView() {
   vb.value = { x: 0, y: 0, w: BASE_W, h: BASE_H }
 }
 
+function zoomIn() {
+  const factor = 0.9
+  const newW = vb.value.w * factor
+  if (newW < BASE_W / 4.0) return
+  const cx = vb.value.x + vb.value.w / 2
+  const cy = vb.value.y + vb.value.h / 2
+  vb.value = { x: cx - newW / 2, y: cy - newW / 2 * (BASE_H / BASE_W), w: newW, h: newW * (BASE_H / BASE_W) }
+}
+
+function zoomOut() {
+  const factor = 1.12
+  const newW = vb.value.w * factor
+  if (newW > BASE_W / 0.3) return
+  const cx = vb.value.x + vb.value.w / 2
+  const cy = vb.value.y + vb.value.h / 2
+  vb.value = { x: cx - newW / 2, y: cy - newW / 2 * (BASE_H / BASE_W), w: newW, h: newW * (BASE_H / BASE_W) }
+}
+
 // ── デバイスドラッグ ─────────────────────────────────────────
 const svgEl = ref<SVGSVGElement | null>(null)
 let draggingDeviceId: string | null = null
@@ -478,18 +496,37 @@ onUnmounted(() => {
       </p>
     </div>
 
-    <!-- ズームコントロール -->
-    <div class="absolute bottom-3 right-3 flex items-center gap-1.5">
-      <span class="text-xs text-slate-500 font-mono bg-slate-900/80 px-2 py-1 rounded">
+    <!-- キャンバスリセットボタン（左上） -->
+    <div class="absolute top-3 left-3">
+      <button
+        @click="store.reset()"
+        class="text-xs text-red-400 hover:text-red-200 bg-slate-900/80 hover:bg-red-900/60 border border-red-800/50 hover:border-red-600 px-3 py-1.5 rounded transition-colors"
+        title="キャンバス上の全デバイス・設定を消去"
+      >
+        🗑 キャンバスをリセット
+      </button>
+    </div>
+
+    <!-- ズームコントロール（右下） -->
+    <div class="absolute bottom-3 right-3 flex items-center gap-1">
+      <button
+        @click="zoomOut"
+        class="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-white bg-slate-900/80 hover:bg-slate-800 rounded transition-colors text-base leading-none"
+        title="ズームアウト"
+      >−</button>
+      <span class="text-xs text-slate-400 font-mono bg-slate-900/80 px-2 py-1 rounded min-w-[52px] text-center">
         {{ zoomLevel }}%
       </span>
       <button
+        @click="zoomIn"
+        class="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-white bg-slate-900/80 hover:bg-slate-800 rounded transition-colors text-base leading-none"
+        title="ズームイン"
+      >+</button>
+      <button
         @click="resetView"
-        class="text-xs text-slate-400 hover:text-slate-200 bg-slate-900/80 hover:bg-slate-800 px-2 py-1 rounded transition-colors"
-        title="ビューをリセット"
-      >
-        ⊡ リセット
-      </button>
+        class="text-xs text-slate-500 hover:text-slate-200 bg-slate-900/80 hover:bg-slate-800 px-2 py-1 rounded transition-colors ml-1"
+        title="ビューをリセット (100%)"
+      >⊡</button>
     </div>
   </main>
 </template>
