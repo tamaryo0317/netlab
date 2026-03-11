@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useTopologyStore } from '@/stores/topology'
-import { computed, ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 
 const store = useTopologyStore()
 
@@ -89,14 +89,29 @@ const linkPaths = computed(() =>
   }).filter(Boolean)
 )
 
+// ── ビューポート（パン・ズーム）────────────────────────────
+const BASE_W = 1000
+const BASE_H = 700
+const vb = ref({ x: 0, y: 0, w: BASE_W, h: BASE_H })
+const viewBox = computed(() => `${vb.value.x} ${vb.value.y} ${vb.value.w} ${vb.value.h}`)
+const zoomLevel = computed(() => Math.round((BASE_W / vb.value.w) * 100))
+
+function resetView() {
+  vb.value = { x: 0, y: 0, w: BASE_W, h: BASE_H }
+}
+
 // ── デバイスドラッグ ─────────────────────────────────────────
 const svgEl = ref<SVGSVGElement | null>(null)
 let draggingDeviceId: string | null = null
 let dragOffset = { x: 0, y: 0 }
 
+// クライアント座標 → SVGビューポート座標
 function svgPoint(clientX: number, clientY: number) {
   const rect = svgEl.value!.getBoundingClientRect()
-  return { x: clientX - rect.left, y: clientY - rect.top }
+  return {
+    x: vb.value.x + (clientX - rect.left) * (vb.value.w / rect.width),
+    y: vb.value.y + (clientY - rect.top) * (vb.value.h / rect.height),
+  }
 }
 
 function onDevicePointerdown(e: PointerEvent, deviceId: string) {
@@ -108,15 +123,61 @@ function onDevicePointerdown(e: PointerEvent, deviceId: string) {
   ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
 }
 
+// ── パン ─────────────────────────────────────────────────────
+const isPanning = ref(false)
+let panStart = { x: 0, y: 0 }
+let panStartVb = { x: 0, y: 0 }
+
+function onSvgPointerdown(e: PointerEvent) {
+  if (draggingDeviceId) return
+  isPanning.value = true
+  panStart = { x: e.clientX, y: e.clientY }
+  panStartVb = { x: vb.value.x, y: vb.value.y }
+  ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+}
+
 function onSvgPointermove(e: PointerEvent) {
-  if (!draggingDeviceId) return
-  const pt = svgPoint(e.clientX, e.clientY)
-  store.moveDevice(draggingDeviceId, pt.x - dragOffset.x, pt.y - dragOffset.y)
+  if (draggingDeviceId) {
+    const pt = svgPoint(e.clientX, e.clientY)
+    store.moveDevice(draggingDeviceId, pt.x - dragOffset.x, pt.y - dragOffset.y)
+    return
+  }
+  if (isPanning.value) {
+    const rect = svgEl.value!.getBoundingClientRect()
+    const scaleX = vb.value.w / rect.width
+    const scaleY = vb.value.h / rect.height
+    vb.value.x = panStartVb.x - (e.clientX - panStart.x) * scaleX
+    vb.value.y = panStartVb.y - (e.clientY - panStart.y) * scaleY
+  }
 }
 
 function onSvgPointerup() {
   draggingDeviceId = null
+  isPanning.value = false
 }
+
+// ── ホイールズーム ────────────────────────────────────────────
+function onSvgWheel(e: WheelEvent) {
+  e.preventDefault()
+  const factor = e.deltaY > 0 ? 1.12 : 0.9
+  const newW = vb.value.w * factor
+  const newH = vb.value.h * factor
+  // ズーム範囲制限: 30%〜400%
+  if (newW > BASE_W / 0.3 || newW < BASE_W / 4.0) return
+  const rect = svgEl.value!.getBoundingClientRect()
+  const mx = vb.value.x + (e.clientX - rect.left) * (vb.value.w / rect.width)
+  const my = vb.value.y + (e.clientY - rect.top) * (vb.value.h / rect.height)
+  vb.value = {
+    x: mx - (mx - vb.value.x) * factor,
+    y: my - (my - vb.value.y) * factor,
+    w: newW,
+    h: newH,
+  }
+}
+
+onMounted(() => {
+  svgEl.value?.addEventListener('wheel', onSvgWheel, { passive: false })
+})
 
 // ── ping アニメーション ──────────────────────────────────────
 interface Particle {
@@ -233,6 +294,7 @@ function particleOpacity(p: Particle) {
 }
 
 onUnmounted(() => {
+  svgEl.value?.removeEventListener('wheel', onSvgWheel)
   if (rafId !== null) cancelAnimationFrame(rafId)
 })
 </script>
@@ -243,7 +305,9 @@ onUnmounted(() => {
       ref="svgEl"
       class="w-full h-full"
       xmlns="http://www.w3.org/2000/svg"
-      style="touch-action: none"
+      :viewBox="viewBox"
+      :style="{ touchAction: 'none', cursor: isPanning ? 'grabbing' : 'default' }"
+      @pointerdown="onSvgPointerdown"
       @pointermove="onSvgPointermove"
       @pointerup="onSvgPointerup"
     >
@@ -412,6 +476,20 @@ onUnmounted(() => {
       <p class="text-slate-700 text-xs mt-1">
         ターミナルで <span class="font-mono text-slate-500">add router R1</span> を試してみましょう
       </p>
+    </div>
+
+    <!-- ズームコントロール -->
+    <div class="absolute bottom-3 right-3 flex items-center gap-1.5">
+      <span class="text-xs text-slate-500 font-mono bg-slate-900/80 px-2 py-1 rounded">
+        {{ zoomLevel }}%
+      </span>
+      <button
+        @click="resetView"
+        class="text-xs text-slate-400 hover:text-slate-200 bg-slate-900/80 hover:bg-slate-800 px-2 py-1 rounded transition-colors"
+        title="ビューをリセット"
+      >
+        ⊡ リセット
+      </button>
     </div>
   </main>
 </template>

@@ -20,10 +20,11 @@ const totalCount = computed(() => lesson.value?.steps.length ?? 0)
 function selectLesson(id: number) {
   const selectedLesson = lessons.find(l => l.id === id)
   lessonStore.setLesson(id)
-  topologyStore.reset()
 
-  // シナリオがある場合は事前構成を読み込む
+  // initialScenario があるレッスン（障害シナリオ等）はリセット+ロード
+  // それ以外はトポロジー状態を引き継ぐ
   if (selectedLesson?.initialScenario) {
+    topologyStore.reset()
     topologyStore.loadScenario(selectedLesson.initialScenario)
     terminalStore.addOutput(selectedLesson.initialScenario.description, 'system')
   }
